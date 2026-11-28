@@ -1,6 +1,11 @@
 import type { Express, Request, Response } from 'express';
 import type { Firestore, FieldValue } from 'firebase-admin/firestore';
 import {
+  validateAndBuildDeliveryMetadata,
+  type CanonicalDeliveryMetadata,
+  type DeliveryMetadataInput,
+} from '../orders/deliveryMetadata.js';
+import {
   buildCustomerPaymentVerifiedMessage,
   buildOwnerUpiPendingMessage,
   claimCustomerUpiPayment,
@@ -109,6 +114,44 @@ async function loadOrderForTenant(
   return orderData;
 }
 
+export async function applyOwnerDeliveryMetadataUpdate(
+  db: Firestore,
+  fieldValue: typeof FieldValue | undefined,
+  params: {
+    orderId: string;
+    tenantId: string;
+    actorUid: string | null;
+    input: DeliveryMetadataInput;
+  },
+): Promise<{ orderId: string; deliveryMetadata: CanonicalDeliveryMetadata }> {
+  const order = await loadOrderForTenant(db, params.orderId, params.tenantId);
+  const deliveryMetadata = validateAndBuildDeliveryMetadata(params.input, params.actorUid);
+
+  const updateFields: Record<string, unknown> = {
+    deliveryMetadata,
+    deliveryPartner: deliveryMetadata.partnerName,
+    riderName: deliveryMetadata.riderName,
+    riderPhone: deliveryMetadata.riderPhone,
+    trackingUrl: deliveryMetadata.trackingUrl,
+    trackingLink: deliveryMetadata.trackingUrl,
+    updatedAt: fieldValue ? fieldValue.serverTimestamp() : new Date().toISOString(),
+  };
+
+  if (
+    deliveryMetadata.assignmentStatus !== 'cleared' &&
+    deliveryMetadata.assignmentStatus !== 'unassigned' &&
+    !order.deliveryAssignedAt
+  ) {
+    updateFields.deliveryAssignedAt = deliveryMetadata.lastUpdatedAt;
+  }
+  if (deliveryMetadata.assignmentStatus === 'cleared') {
+    updateFields.deliveryAssignedAt = null;
+  }
+
+  await db.collection('orders').doc(params.orderId).update(updateFields);
+  return { orderId: params.orderId, deliveryMetadata };
+}
+
 export function registerOwnerOrdersRoutes(
   app: Express,
   db: Firestore,
@@ -176,6 +219,32 @@ export function registerOwnerOrdersRoutes(
       res.status(status).json({
         success: false,
         error: error instanceof Error ? error.message : 'Failed to verify payment',
+        code: (error as { code?: string }).code,
+      });
+    }
+  });
+
+  app.patch('/api/owner/orders/:orderId/delivery', verifyFirebaseToken, async (req: any, res: Response) => {
+    try {
+      const tenantId = typeof req.body?.tenantId === 'string'
+        ? req.body.tenantId.trim()
+        : typeof req.query?.tenantId === 'string'
+          ? req.query.tenantId.trim()
+          : '';
+      const resolvedTenantId = await assertOwnerTenantAccess(req.user.uid, tenantId, req.user.email);
+      const { orderId, deliveryMetadata } = await applyOwnerDeliveryMetadataUpdate(db, deps?.fieldValue, {
+        orderId: req.params.orderId,
+        tenantId: resolvedTenantId,
+        actorUid: req.user?.uid ?? null,
+        input: (req.body ?? {}) as DeliveryMetadataInput,
+      });
+
+      res.json({ success: true, orderId, deliveryMetadata });
+    } catch (error: unknown) {
+      const status = (error as { statusCode?: number }).statusCode ?? 500;
+      res.status(status).json({
+        success: false,
+        error: error instanceof Error ? error.message : 'Failed to update delivery metadata',
         code: (error as { code?: string }).code,
       });
     }

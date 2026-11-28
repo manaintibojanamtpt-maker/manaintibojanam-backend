@@ -67,3 +67,37 @@ export async function updateOwnerOrderStatus(
     },
   );
 }
+
+
+export interface UpdateOwnerDeliveryResult {
+  success: boolean;
+  orderId?: string;
+  deliveryMetadata?: Record<string, unknown>;
+  error?: string;
+  code?: string;
+}
+
+/** Update or reassign third-party delivery metadata without changing order lifecycle status. */
+export async function updateOwnerOrderDelivery(
+  orderId: string,
+  tenantId: string,
+  payload: {
+    deliveryPartner?: string | null;
+    partnerCode?: string | null;
+    partnerName?: string | null;
+    riderName?: string | null;
+    riderPhone?: string | null;
+    trackingUrl?: string | null;
+    estimatedDeliveryMinutes?: number | null;
+    clear?: boolean;
+  },
+): Promise<UpdateOwnerDeliveryResult> {
+  return ownerApiRequest<UpdateOwnerDeliveryResult>(
+    'PATCH',
+    `/api/owner/orders/${encodeURIComponent(orderId)}/delivery`,
+    {
+      tenantId,
+      ...payload,
+    },
+  );
+}

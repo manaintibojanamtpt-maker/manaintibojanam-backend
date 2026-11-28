@@ -56,6 +56,15 @@ export function normalizeTtsModel(raw?: string): string {
   return 'bulbul:v4-flash';
 }
 
+export const APARNA_V4_PERSONAS: Readonly<Record<string, string>> = Object.freeze({
+  'te-in': 'kavitha_te_conversation',
+  'te': 'kavitha_te_conversation',
+  'hi-in': 'ishita_enhi_customer',
+  'hi': 'ishita_enhi_customer',
+  'en-in': 'simran_en_customer',
+  'en': 'simran_en_customer',
+});
+
 /**
  * Resolve speaker ID strictly based on target model and language.
  * Bulbul v4-flash uses granular persona IDs (<name>_<lang>_<style>).
@@ -72,19 +81,33 @@ export function resolveRecommendedSpeaker(
 
   // Bulbul v4 Flash Persona IDs
   if (normModel === 'bulbul:v4-flash' || normModel === 'bulbul:v4') {
-    if (req && req.includes('_') && req !== 'aditya') {
+    // Explicit valid v4 personas
+    if (req === 'kavitha_te_conversation' || req === 'simran_en_customer' || req === 'ishita_enhi_customer') {
       return req;
     }
-    if (req === 'meera') return 'kavitha_te_conversation';
-    if (req === 'aditi' || req === 'shubh') return 'ishita_enhi_customer';
+    // Reject male speaker fallback for Aparna persona
+    if (req === 'aditya') {
+      throw new Error('Speaker "aditya" is a male voice incompatible with authentic Aparna persona on Bulbul v4');
+    }
+    // Map legacy / short names to official Bulbul v4 female personas
+    if (req === 'kavitha' || req === 'meera') return 'kavitha_te_conversation';
+    if (req === 'kavya' || req === 'simran') return 'simran_en_customer';
+    if (req === 'aditi' || req === 'shubh' || req === 'ishita') return 'ishita_enhi_customer';
     if (req === 'aravind') return lang.startsWith('ta') ? 'aravind_ta_ads' : 'simran_en_customer';
-    if (req && req !== 'aditya') return req;
 
-    if (lang.startsWith('en')) return 'simran_en_customer';
-    if (lang.startsWith('hi')) return 'ishita_enhi_customer';
-    // For Telugu on v4-flash, use native Telugu conversation persona
-    if (lang.startsWith('te')) return 'kavitha_te_conversation';
-    return 'simran_en_customer';
+    // Default Aparna resolution based on target language
+    if (!req || req === 'aparna' || req === 'default') {
+      if (lang.startsWith('te')) return 'kavitha_te_conversation';
+      if (lang.startsWith('hi')) return 'ishita_enhi_customer';
+      return 'simran_en_customer';
+    }
+
+    // Allow custom structured personas with 2+ underscores (e.g. name_lang_style)
+    if (req.includes('_') && req.split('_').length >= 3) {
+      return req;
+    }
+
+    throw new Error(`Unsupported speaker identifier "${requestedSpeaker}" for Bulbul v4`);
   }
 
   // Bulbul v3 Legacy flat speaker names
@@ -116,7 +139,9 @@ export function readVoiceConfig(env: NodeJS.ProcessEnv = process.env): VoiceConf
   const sarvamSttModel = normalizeSttModel(env.SARVAM_STT_MODEL);
   const sarvamSttLanguage = cleanEnvString(env.SARVAM_STT_LANGUAGE) || 'unknown';
   const sarvamTtsModel = normalizeTtsModel(env.SARVAM_TTS_MODEL);
-  const sarvamTtsVoice = cleanEnvString(env.SARVAM_TTS_VOICE) || 'aditya';
+  const isV4 = sarvamTtsModel.startsWith('bulbul:v4');
+  const defaultSpeaker = isV4 ? 'aparna' : 'aditya';
+  const sarvamTtsVoice = cleanEnvString(env.SARVAM_TTS_VOICE) || defaultSpeaker;
   const sarvamStreamingSttModel = normalizeStreamingSttModel(env.SARVAM_STREAMING_STT_MODEL);
   const providerModeRaw = cleanEnvString(env.FF_OB_VOICE_PROVIDER)?.toLowerCase();
   const voiceProviderMode =

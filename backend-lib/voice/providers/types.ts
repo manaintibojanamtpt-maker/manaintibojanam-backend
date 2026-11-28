@@ -119,6 +119,8 @@ export interface TtsResult {
   readonly contentType: string;
   readonly durationMs?: number;
   readonly provider: string;
+  readonly speaker?: string;
+  readonly model?: string;
 }
 
 export interface ITtsProvider {

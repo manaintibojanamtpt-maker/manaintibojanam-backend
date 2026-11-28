@@ -13,7 +13,9 @@ import {
   type MarketplaceQuoteRequest,
 } from './projectCheckout.js';
 import { signGuestOrderToken, verifyGuestOrderToken, parseGuestAuthorizationHeader } from '../guestOrderToken.js';
-import { getMarketplaceTrackingForGuest } from './projectMarketplaceOrders.js';
+import { projectOrderSummary } from './projectMarketplaceOrders.js';
+import { normalizeOrderStatus } from '../orders/canonicalOrderLifecycle.js';
+import { resolveCurrentCanonicalStatus } from '../orders/canonicalStatusWriter.js';
 import { normalizeCustomerEmail } from '../shared/resolveCustomerEmail.js';
 import {
   loadActivePublicCouponsForTenant,
@@ -395,10 +397,31 @@ export function registerMarketplaceRoutes(
         return res.status(404).json(notFound(`Restaurant not found: ${slug}`));
       }
 
-      const items = await loadMenuItems(db, loaded.tenant.id, loaded.tenant.slug);
-      const managedCategories = await loadManagedCategories(db, loaded.tenant.id, loaded.tenant.slug);
+      const [items, managedCategories] = await Promise.all([
+        loadMenuItems(db, loaded.tenant.id, loaded.tenant.slug),
+        loadManagedCategories(db, loaded.tenant.id, loaded.tenant.slug),
+      ]);
       const contextToken = createMarketplaceContextToken();
-      const menu = projectFoodMenuV1(loaded.tenant, items.items, contextToken, managedCategories);
+      const rawMenu = projectFoodMenuV1(loaded.tenant, items.items, contextToken, managedCategories);
+      const vegOnly = req.query.vegOnly === 'true';
+      const MAX_MENU_INLINE_DATA_URL_CHARS = 16_384;
+      const sanitizeMenuImageUrl = (url?: string): string => {
+        if (!url) return '';
+        if (url.startsWith('data:image') && url.length > MAX_MENU_INLINE_DATA_URL_CHARS) {
+          return '';
+        }
+        return url;
+      };
+      const filteredItems = (vegOnly
+        ? rawMenu.items.filter((food) => food.metadata.dietary === 'veg')
+        : rawMenu.items
+      ).map((food) => {
+        const cleanUrl = sanitizeMenuImageUrl(food.media.hero.url);
+        return cleanUrl === food.media.hero.url
+          ? food
+          : { ...food, media: { ...food.media, hero: { ...food.media.hero, url: cleanUrl } } };
+      });
+      const menu = { ...rawMenu, items: filteredItems };
       const paymentMethods = enabledPaymentMethods(loaded.raw);
       const tenantSyncRevision = mergeSyncRevisions(
         extractTenantSyncRevision(loaded.raw),
@@ -949,7 +972,7 @@ export function registerMarketplaceRoutes(
 
         if (isProjectionReadsEnabled()) {
           // Use shadow read: compare projection vs authoritative, record metrics
-          const { data, fromProjection } = await shadowReadOrder(db, orderId, req.user.uid);
+          const { data } = await shadowReadOrder(db, orderId, req.user.uid);
           if (!data) {
             return res.status(404).json(notFound('Order not found'));
           }
@@ -957,7 +980,10 @@ export function registerMarketplaceRoutes(
           if (String(data.userId ?? '') !== req.user.uid) {
             return res.status(404).json(notFound('Order not found'));
           }
-          sendMarketplaceJson(res, success({ summary: data, _meta: { fromProjection } }));
+          const tenantId = String(data.tenantId ?? '');
+          const tenantDoc = tenantId ? await db.collection('tenants').doc(tenantId).get() : null;
+          const displayName = tenantDoc?.exists ? String(tenantDoc.data()?.name ?? tenantId) : tenantId;
+          sendMarketplaceJson(res, success(projectOrderSummary(orderId, data, displayName)));
         } else {
           const order = await getMarketplaceOrderForUser(db, String(req.params.orderId), req.user.uid, FieldValue);
           if (!order) {
@@ -1008,10 +1034,17 @@ export function registerMarketplaceRoutes(
             error: { code: 'FORBIDDEN', message: 'Not your order', retryable: false },
           });
         }
-        if (String(orderData.status ?? '').toUpperCase() !== 'DELIVERED') {
+        const canonicalStatus = resolveCurrentCanonicalStatus(orderData);
+        if (canonicalStatus !== 'COMPLETED' && normalizeOrderStatus(orderData.status) !== 'COMPLETED') {
           return res.status(400).json({
             ok: false,
             error: { code: 'INVALID', message: 'Feedback is only allowed after delivery', retryable: false },
+          });
+        }
+        if (orderData.reviewed === true || orderData.feedbackStatus === 'SUBMITTED') {
+          return res.status(409).json({
+            ok: false,
+            error: { code: 'ALREADY_SUBMITTED', message: 'Feedback already submitted for this order', retryable: false },
           });
         }
 
@@ -1072,10 +1105,37 @@ export function registerMarketplaceRoutes(
     });
   }
 
-  app.post(`${prefix}/orders/:orderId}/guest-token`, guestTrackingLimiter, async (_req: Request, res: Response) => {
-    sendMarketplaceJson(res, {
-      ...notFound('Guest token recovery is unavailable. Use the token provided at checkout.'),
-    });
+  app.post(`${prefix}/orders/:orderId/guest-token`, guestTrackingLimiter, async (req: Request, res: Response) => {
+    try {
+      const orderId = String(req.params.orderId ?? '').trim();
+      const phoneDigits = String(req.body?.phone ?? '').replace(/\D/g, '');
+      const orderNumberInput = String(req.body?.orderNumber ?? '').trim().replace(/^#/, '');
+      const attemptIdInput = String(req.body?.clientAttemptId ?? '').trim();
+      if (!orderId || phoneDigits.length < 10 || (!orderNumberInput && !attemptIdInput)) {
+        return res.status(400).json({
+          ok: false,
+          error: { code: 'INVALID', message: 'orderId, 10-digit phone, and either orderNumber or clientAttemptId are required.', retryable: false },
+        });
+      }
+      const snap = await db.collection('orders').doc(orderId).get();
+      if (!snap.exists) return res.status(404).json(notFound('Order not found'));
+      const data = (snap.data() ?? {}) as Record<string, unknown>;
+      if (data.userId) {
+        return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Sign in required for authenticated orders.', retryable: false } });
+      }
+      const storedPhone = String(data.phone ?? data.customerPhone ?? '').replace(/\D/g, '');
+      const storedOrderNumber = String(data.orderNumber ?? '').trim().replace(/^#/, '');
+      const storedAttemptId = String(data.customerAttemptId ?? '').trim();
+      const phoneMatches = storedPhone.length >= 10 && storedPhone.slice(-10) === phoneDigits.slice(-10);
+      const proofMatches = (Boolean(orderNumberInput) && Boolean(storedOrderNumber) && storedOrderNumber === orderNumberInput) || (Boolean(attemptIdInput) && Boolean(storedAttemptId) && storedAttemptId === attemptIdInput);
+      if (!phoneMatches || !proofMatches) return res.status(404).json(notFound('Order not found'));
+      const minted = signGuestOrderToken(orderId);
+      await db.collection('orders').doc(orderId).update({ guestTrackingToken: minted.token, guestTrackingTokenExpiresAt: minted.expiresAt.toISOString() });
+      return sendMarketplaceJson(res, success({ guestTrackingToken: minted.token, expiresAt: minted.expiresAt.toISOString() }));
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Failed to recover guest token';
+      return res.status(500).json({ ok: false, error: { code: 'INTERNAL', message, retryable: true } });
+    }
   });
 
   app.get(`${prefix}/orders/:orderId/guest-tracking`, guestTrackingLimiter, async (req: Request, res: Response) => {

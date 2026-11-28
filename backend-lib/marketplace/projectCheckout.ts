@@ -570,6 +570,7 @@ export interface MarketplacePlaceRequest extends MarketplaceQuoteRequest {
   notificationEmail?: string | null;
   deliveryAddress?: Record<string, unknown>;
   instructions?: string;
+  tipAmount?: number;
 }
 
 export type MarketplacePlaceResult =
@@ -628,6 +629,24 @@ function buildResolvedOrderItems(
   });
 }
 
+export const MAX_TIP_AMOUNT = 500;
+
+export function validateAndSanitizeTip(rawTip: unknown): number {
+  if (rawTip === undefined || rawTip === null) {
+    return 0;
+  }
+  if (typeof rawTip !== 'number' || !Number.isFinite(rawTip) || Number.isNaN(rawTip)) {
+    throw Object.assign(new Error('Tip amount must be a valid number'), { statusCode: 400 });
+  }
+  if (rawTip < 0) {
+    throw Object.assign(new Error('Tip amount must be non-negative'), { statusCode: 400 });
+  }
+  if (rawTip > MAX_TIP_AMOUNT) {
+    throw Object.assign(new Error(`Tip amount cannot exceed ₹${MAX_TIP_AMOUNT}`), { statusCode: 400 });
+  }
+  return Math.round(rawTip);
+}
+
 function buildOrderPayload(
   tenantId: string,
   request: MarketplacePlaceRequest,
@@ -639,6 +658,7 @@ function buildOrderPayload(
   schedule: { deliveryType: 'asap' | 'scheduled'; scheduledFor: string | null; deliveryTimeSlot: string },
   deliveryDecision: DeliveryDecision,
   docId: string,
+  tipAmount: number = 0,
 ) {
   const { address, deliveryAddress } = normalizeDeliveryAddressFields(
     request.deliveryAddress as Record<string, unknown> | undefined,
@@ -654,6 +674,8 @@ function buildOrderPayload(
     tenantId,
     orderId: docId,
   });
+
+  const payableTotal = paymentMethod === 'cod' ? quote.grandTotal + tipAmount : quote.grandTotal;
 
   return {
     tenantId,
@@ -672,8 +694,9 @@ function buildOrderPayload(
     gstAmount: quote.gstAmount,
     packingFee: quote.packagingFee,
     deliveryFee: quote.deliveryFee,
-    totalAmount: quote.grandTotal,
-    total: quote.grandTotal,
+    tipAmount,
+    totalAmount: payableTotal,
+    total: payableTotal,
     status: paymentMethod === 'cod' ? 'PLACED' : 'PENDING_PAYMENT',
     paymentMethod,
     paymentStatus: 'pending',
@@ -706,7 +729,8 @@ function buildOrderPayload(
       deliveryFee: quote.deliveryFee,
       packingFee: quote.packagingFee,
       discount: quote.discountAmount,
-      total: quote.grandTotal,
+      tip: tipAmount,
+      total: payableTotal,
     },
     customer: {
       name: request.customerName ?? 'Guest',
@@ -761,6 +785,11 @@ export async function placeMarketplaceOrder(
   const prepMinutes = Number(delivery.prepTime ?? DEFAULT_PREP_TIME_MINUTES);
   const schedule = validateMarketplaceSchedule(request, storeTiming, prepMinutes);
 
+  // Delivery partner tips are supported exclusively for Cash on Delivery (COD).
+  // For online payments (UPI, Razorpay), effective tip is strictly forced to 0
+  // to guarantee 100% financial parity with gateway-collected amounts.
+  const rawTip = paymentMethod === 'cod' ? request.tipAmount : 0;
+  const tipAmount = validateAndSanitizeTip(rawTip);
   const orderItems = buildResolvedOrderItems(request, quote, menuPrices);
   const orderPayload = buildOrderPayload(
     tenantId,
@@ -773,6 +802,7 @@ export async function placeMarketplaceOrder(
     schedule,
     deliveryDecision,
     docId,
+    tipAmount,
   );
 
   let result: MarketplacePlaceResult;
@@ -799,21 +829,15 @@ export async function placeMarketplaceOrder(
       if (item.menuItemId) tx.update(db.collection('menu').doc(item.menuItemId), { itemOrderCount: fieldValue.increment(item.quantity) });
     }
   };
+  if (!request.userId && result.kind !== 'razorpay') {
+    const guestTokenResult = signGuestOrderToken(result.orderId);
+    extra.guestTrackingToken = guestTokenResult.token;
+    extra.guestTrackingTokenExpiresAt = guestTokenResult.expiresAt.toISOString();
+    result = { ...result, guestTrackingToken: guestTokenResult.token };
+  }
   if (request.clientAttemptId) return commitCheckoutAttempt(db, request.userId || '', request.clientAttemptId, request, result, write);
   // Backward-compatible legacy client, with atomic order/counter writes as well.
   await db.runTransaction(async tx => { write(tx); });
-  if (!request.userId && result.kind !== 'razorpay') {
-    try {
-      const guestTokenResult = signGuestOrderToken(result.orderId);
-      await db.collection('orders').doc(result.orderId).update({
-        guestTrackingToken: guestTokenResult.token,
-        guestTrackingTokenExpiresAt: guestTokenResult.expiresAt.toISOString(),
-      });
-      return { ...result, guestTrackingToken: guestTokenResult.token };
-    } catch {
-      return result;
-    }
-  }
   return result;
 }
 

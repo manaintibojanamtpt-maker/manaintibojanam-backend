@@ -8,6 +8,9 @@ import {
   resolveStoreTiming,
   extractTenantSyncRevision,
   mergeSyncRevisions,
+  toCanonicalDietaryClassification,
+  type CanonicalDietaryClassification,
+  type KitchenDietaryProfile,
 } from './tenantProjectionHelpers.js';
 import { isConsumerListedTenant, isMarketplaceVisibleTenant } from './marketplaceVisibility.js';
 import {
@@ -60,6 +63,7 @@ export interface RestaurantPublic {
   readonly deliveryFee?: number | null;
   readonly isOpen: boolean;
   readonly badges: readonly RestaurantBadge[];
+  readonly dietaryClassification?: CanonicalDietaryClassification;
   readonly kitchenFormat: KitchenFormat;
   /** Primary active offer label for customer badges — owner-authored */
   readonly offer?: string;
@@ -92,6 +96,7 @@ export interface DiscoveryFilters {
   readonly minRating?: number;
   readonly maxDeliveryFee?: number;
   readonly dietaryPreference?: 'pure_veg' | 'non_veg' | 'both';
+  readonly vegOnly?: boolean;
   readonly cloudKitchenOnly?: boolean;
   readonly kitchenFormat?: KitchenFormat;
   readonly offersOnly?: boolean;
@@ -188,11 +193,16 @@ export function projectRestaurantPublic(
   const storeOpen = isStoreOpenNow(timing);
   const prepTime = tenant.deliveryConfig?.prepTime ?? DEFAULT_PREP_TIME_MINUTES;
   const cuisines = [...(mp?.cuisineTags ?? tenant.cuisineTags ?? [])];
+  const explicitDietary =
+    typeof raw.dietaryClassification === 'string'
+      ? (raw.dietaryClassification as KitchenDietaryProfile)
+      : typeof raw.kitchenDietary === 'string'
+        ? (raw.kitchenDietary as KitchenDietaryProfile)
+        : undefined;
   const kitchenDietary = menuTypes?.length
     ? resolveKitchenDietaryFromMenuTypes(menuTypes)
-    : cuisines.some((c) => /pure veg|pure_veg/i.test(c))
-      ? 'pure_veg'
-      : 'unknown';
+    : explicitDietary ?? 'unknown';
+  const dietaryClassification = toCanonicalDietaryClassification(kitchenDietary);
   const badges: RestaurantBadge[] = [...kitchenDietaryToBadges(kitchenDietary)];
   const kitchenFormat = resolveKitchenFormat(tenant.businessType);
   if (kitchenFormat === 'cloud_kitchen') badges.push('cloud_kitchen');
@@ -236,6 +246,7 @@ export function projectRestaurantPublic(
     deliveryFee: deliveryFee ?? undefined,
     isOpen: storeOpen,
     badges,
+    dietaryClassification,
     kitchenFormat,
     offer: resolvePrimaryCustomerOfferLabel({
       marketplaceOffers: mp?.offers,
@@ -459,7 +470,7 @@ async function loadMarketplaceRestaurantsFromTenantsScan(
   return { restaurants, poolSyncRevision };
 }
 
-function applyDiscoveryFilters(
+export function applyDiscoveryFilters(
   restaurants: readonly RestaurantPublic[],
   filters: DiscoveryFilters = {},
 ): RestaurantPublic[] {
@@ -474,10 +485,18 @@ function applyDiscoveryFilters(
   if (filters.maxDeliveryFee != null) {
     result = result.filter((r) => (r.deliveryFee ?? 0) <= filters.maxDeliveryFee!);
   }
-  if (filters.dietaryPreference === 'pure_veg') {
-    result = result.filter((r) => r.badges.includes('pure_veg'));
+  if (filters.vegOnly === true || filters.dietaryPreference === 'pure_veg') {
+    result = result.filter((r) =>
+      r.dietaryClassification != null
+        ? r.dietaryClassification === 'pure_veg'
+        : r.badges.includes('pure_veg'),
+    );
   } else if (filters.dietaryPreference === 'non_veg') {
-    result = result.filter((r) => r.badges.includes('non_veg'));
+    result = result.filter((r) =>
+      r.dietaryClassification != null
+        ? r.dietaryClassification === 'non_veg'
+        : r.badges.includes('non_veg'),
+    );
   }
   if (filters.cloudKitchenOnly) {
     result = result.filter((r) => r.badges.includes('cloud_kitchen') || r.kitchenFormat === 'cloud_kitchen');
@@ -688,6 +707,7 @@ export function parseDiscoveryRequest(url: URL): DiscoveryRequestParams {
     ...(minRating ? { minRating: Number(minRating) } : {}),
     ...(maxDeliveryFee ? { maxDeliveryFee: Number(maxDeliveryFee) } : {}),
     ...(url.searchParams.get('dietaryPreference') ? { dietaryPreference: url.searchParams.get('dietaryPreference') as 'pure_veg' | 'non_veg' | 'both' } : {}),
+    ...(url.searchParams.get('vegOnly') === 'true' ? { vegOnly: true } : {}),
     ...(url.searchParams.get('cloudKitchenOnly') === 'true' ? { cloudKitchenOnly: true } : {}),
     ...(kitchenFormat ? { kitchenFormat: kitchenFormat as KitchenFormat } : {}),
     ...(url.searchParams.get('offersOnly') === 'true' ? { offersOnly: true } : {}),

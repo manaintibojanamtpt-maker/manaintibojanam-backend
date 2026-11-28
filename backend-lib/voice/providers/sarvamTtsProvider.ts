@@ -33,7 +33,8 @@ export class SarvamTtsProvider implements ITtsProvider {
     this.apiKey = options.apiKey.trim().replace(/^["']|["']$/g, '');
     this.baseUrl = (options.baseUrl || 'https://api.sarvam.ai').replace(/\/$/, '');
     this.model = normalizeTtsModel(options.model);
-    this.defaultVoice = (options.defaultVoice || 'aditya').replace(/^["']|["']$/g, '').trim();
+    const isV4 = this.model.startsWith('bulbul:v4');
+    this.defaultVoice = (options.defaultVoice || (isV4 ? 'aparna' : 'aditya')).replace(/^["']|["']$/g, '').trim();
   }
 
   public async generateSpeech(request: TtsRequest, signal?: AbortSignal): Promise<TtsResult> {
@@ -73,7 +74,18 @@ export class SarvamTtsProvider implements ITtsProvider {
       }
     }
 
-    const speaker = resolveRecommendedSpeaker(languageCode, request.voiceId || this.defaultVoice, this.model);
+    let speaker: string;
+    try {
+      speaker = resolveRecommendedSpeaker(languageCode, request.voiceId || this.defaultVoice, this.model);
+    } catch (err: any) {
+      throw new VoiceProviderError({
+        message: err?.message || 'Invalid or unsupported speaker requested',
+        code: 'TTS_PROVIDER_ERROR',
+        statusCode: 400,
+        cause: err,
+      });
+    }
+
     const isBulbulV3OrV4 = this.model.startsWith('bulbul:v3') || this.model.startsWith('bulbul:v4');
     const payload: Record<string, any> = {
       inputs: [text],
@@ -124,67 +136,35 @@ export class SarvamTtsProvider implements ITtsProvider {
       const status = response.status;
       const errorText = await response.text().catch(() => '');
 
-      // Check if error is specifically an unsupported speaker or model error (NOT malformed input)
-      const isModelOrSpeakerError =
-        status === 404 ||
-        status === 422 ||
-        (status === 400 && /speaker|persona|model|not found|unsupported/i.test(errorText));
-
-      let fallbackSuccess = false;
-      let fallbackLatencyMs = 0;
-
-      if (isModelOrSpeakerError && this.model !== 'bulbul:v3') {
-        const fallbackStart = Date.now();
-        // Model-compatible fallback: Resolve valid v3 speaker (e.g. meera for Telugu, shubh for Hindi, aditya for English)
-        const fallbackSpeaker = resolveRecommendedSpeaker(languageCode, undefined, 'bulbul:v3');
-        const fallbackPayload = {
-          ...payload,
-          model: 'bulbul:v3',
-          speaker: fallbackSpeaker,
-        };
-
-        try {
-          const fallbackRes = await fetch(`${this.baseUrl}/text-to-speech`, {
-            method: 'POST',
-            headers: {
-              'api-subscription-key': this.apiKey,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(fallbackPayload),
-            signal,
-          });
-
-          if (fallbackRes.ok) {
-            response = fallbackRes;
-            fallbackSuccess = true;
-            fallbackLatencyMs = Date.now() - fallbackStart;
-          }
-        } catch {}
-      }
-
-      if (!fallbackSuccess && !response.ok) {
-        if (status === 401 || status === 403) {
-          throw new VoiceProviderError({
-            message: 'Authentication failed with Sarvam TTS',
-            code: 'TTS_AUTH_ERROR',
-            statusCode: 401,
-          });
-        }
-        if (status === 429) {
-          throw new VoiceProviderError({
-            message: 'Sarvam TTS rate limit reached',
-            code: 'TTS_RATE_LIMIT',
-            statusCode: 429,
-            retryable: true,
-          });
-        }
+      if (status === 401 || status === 403) {
         throw new VoiceProviderError({
-          message: `Sarvam TTS provider error (${status}): ${errorText}`,
-          code: 'TTS_PROVIDER_ERROR',
-          statusCode: 502,
+          message: 'Authentication failed with Sarvam TTS',
+          code: 'TTS_AUTH_ERROR',
+          statusCode: 401,
+        });
+      }
+      if (status === 429) {
+        throw new VoiceProviderError({
+          message: 'Sarvam TTS rate limit reached',
+          code: 'TTS_RATE_LIMIT',
+          statusCode: 429,
           retryable: true,
         });
       }
+      if (status === 400 || status === 422) {
+        throw new VoiceProviderError({
+          message: `Sarvam TTS invalid request (${status}): ${errorText}`,
+          code: 'TTS_PROVIDER_ERROR',
+          statusCode: status,
+          retryable: false,
+        });
+      }
+      throw new VoiceProviderError({
+        message: `Sarvam TTS provider error (${status}): ${errorText}`,
+        code: 'TTS_PROVIDER_ERROR',
+        statusCode: 502,
+        retryable: true,
+      });
     }
 
     let data: any;
@@ -227,6 +207,9 @@ export class SarvamTtsProvider implements ITtsProvider {
       audioBuffer,
       contentType,
       provider: 'sarvam',
+      speaker,
+      model: this.model,
+      durationMs: Date.now() - startTs,
     };
   }
 }

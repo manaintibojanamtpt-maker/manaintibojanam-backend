@@ -9,6 +9,8 @@ import {
   resolveKitchenDietaryFromMenuTypes,
   resolveStoreTiming,
   shouldShowKitchenDietaryBadge,
+  toCanonicalDietaryClassification,
+  type CanonicalDietaryClassification,
   type KitchenDietaryProfile,
 } from './tenantProjectionHelpers.js';
 import {
@@ -42,6 +44,7 @@ export interface RestaurantExperiencePayload {
     readonly cuisines: readonly string[];
     readonly priceRange?: string;
     readonly veg: boolean;
+    readonly dietaryClassification: CanonicalDietaryClassification;
     readonly kitchenDietary?: KitchenDietaryProfile;
     readonly kitchenFormat: KitchenFormat;
     /** @deprecated Prefer kitchenFormat — kept for older clients. */
@@ -215,6 +218,7 @@ export function projectRestaurantExperience(
       cuisines,
       priceRange: mp?.priceBandLabel ?? formatPriceRange(mp?.priceForTwo),
       veg: isVegKitchen(kitchenDietary),
+      dietaryClassification: toCanonicalDietaryClassification(kitchenDietary),
       kitchenDietary: shouldShowKitchenDietaryBadge(kitchenDietary) ? kitchenDietary : undefined,
       kitchenFormat,
       cloudKitchen: kitchenFormat === 'cloud_kitchen',

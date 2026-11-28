@@ -7,6 +7,7 @@ export const DELIVERY_PARTNER_OPTIONS = [
   'Uber',
   'Self Pickup',
   'Manual / Own Delivery',
+  'Other',
 ] as const;
 
 const THIRD_PARTY_KEYWORDS = ['porter', 'rapido', 'dunzo', 'shadowfax', 'shadowfox', 'uber'];
@@ -32,4 +33,40 @@ export function isThirdPartyDeliveryPartner(partner: unknown): boolean {
 
 export function getTrackingUrl(order: { trackingUrl?: string; trackingLink?: string }): string | undefined {
   return order.trackingUrl || order.trackingLink;
+}
+
+export function validateOwnerDeliveryFields(input: {
+  trackingUrl?: string;
+  riderPhone?: string;
+  estimatedDeliveryMinutes?: string;
+}): string | null {
+  const url = input.trackingUrl?.trim() ?? '';
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:') {
+        return 'Tracking URL must start with https://';
+      }
+    } catch {
+      return 'Please enter a valid https:// tracking URL';
+    }
+  }
+
+  const phone = input.riderPhone?.trim() ?? '';
+  if (phone) {
+    const digits = phone.replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 15) {
+      return 'Rider phone must be a valid 10 to 15 digit number';
+    }
+  }
+
+  const etaRaw = input.estimatedDeliveryMinutes?.trim() ?? '';
+  if (etaRaw) {
+    const eta = Number(etaRaw);
+    if (!Number.isInteger(eta) || eta <= 0 || eta > 240) {
+      return 'ETA must be a positive whole number of minutes (1–240)';
+    }
+  }
+
+  return null;
 }

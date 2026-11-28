@@ -1,6 +1,23 @@
 import type { FirestoreTenantRecord } from './projectFoodMenuV1.js';
 
 export type KitchenDietaryProfile = 'pure_veg' | 'veg_friendly' | 'non_veg' | 'unknown';
+export type CanonicalDietaryClassification = 'pure_veg' | 'mixed' | 'non_veg' | 'unknown';
+
+export function toCanonicalDietaryClassification(
+  profile?: KitchenDietaryProfile | CanonicalDietaryClassification | string,
+): CanonicalDietaryClassification {
+  switch (profile) {
+    case 'pure_veg':
+      return 'pure_veg';
+    case 'veg_friendly':
+    case 'mixed':
+      return 'mixed';
+    case 'non_veg':
+      return 'non_veg';
+    default:
+      return 'unknown';
+  }
+}
 
 export interface TenantLocation {
   readonly lat: number;

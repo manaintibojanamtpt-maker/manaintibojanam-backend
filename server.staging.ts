@@ -48,7 +48,7 @@ app.use(
       if (!origin || allowedOriginsSet.has(origin)) {
         return callback(null, true);
       }
-      return callback(null, true); // Allow in staging
+      return callback(null, false);
     },
     credentials: true,
     methods: ['GET', 'POST', 'OPTIONS'],

@@ -1,4 +1,5 @@
 import { normalizeOrderStatus, isTerminalOrderStatus } from '../orders/canonicalOrderLifecycle.js';
+import { sanitizeHttpsUrlForRead } from '../orders/deliveryMetadata.js';
 import type { Firestore } from 'firebase-admin/firestore';
 import type { FieldValue } from 'firebase-admin/firestore';
 import {
@@ -34,14 +35,14 @@ function readTimestamp(value: unknown): string {
 function normalizeTrackingStatus(status: string): string {
   const upper = status.trim().toUpperCase();
   if (upper === 'PAYMENT_VERIFICATION') return 'PAYMENT_VERIFICATION';
-  if (['PENDING', 'CREATED', 'PLACED', 'PENDING_PAYMENT', 'CONFIRMED'].includes(upper)) return 'PLACED';
-  if (upper === 'ACCEPTED') return 'ACCEPTED';
-  if (['PREPARING', 'READY'].includes(upper)) return 'PREPARING';
-  if (['OUT_FOR_DELIVERY', 'DISPATCHED', 'PICKED_UP', 'COURIER_BOOKED'].includes(upper)) {
+  if (['PENDING', 'CREATED', 'PLACED', 'PENDING_PAYMENT', 'NEW', 'RECEIVED', 'ORDER_PLACED', 'ORDER_RECEIVED'].includes(upper)) return 'PLACED';
+  if (['ACCEPTED', 'CONFIRMED', 'ORDER_ACCEPTED'].includes(upper)) return 'ACCEPTED';
+  if (['PREPARING', 'READY', 'IN_KITCHEN', 'COOKING', 'ORDER_PREPARING', 'ORDER_READY'].includes(upper)) return 'PREPARING';
+  if (['OUT_FOR_DELIVERY', 'DISPATCHED', 'PICKED_UP', 'COURIER_BOOKED', 'IN_TRANSIT'].includes(upper)) {
     return 'OUT_FOR_DELIVERY';
   }
-  if (upper === 'DELIVERED') return 'DELIVERED';
-  if (['CANCELLED', 'REJECTED', 'EXPIRED', 'FAILED_DELIVERY'].includes(upper)) return 'CANCELLED';
+  if (['DELIVERED', 'COMPLETED', 'ORDER_COMPLETED'].includes(upper)) return 'DELIVERED';
+  if (['CANCELLED', 'REJECTED', 'EXPIRED', 'FAILED_DELIVERY', 'ORDER_CANCELLED', 'ORDER_REJECTED', 'ORDER_EXPIRED'].includes(upper)) return 'CANCELLED';
   return upper;
 }
 
@@ -247,12 +248,15 @@ export function projectOrderSummary(orderId: string, data: OrderRecord, displayN
       : typeof expiresAtRaw === 'string'
         ? expiresAtRaw
         : readTimestamp(expiresAtRaw);
+  const lifecycleStatus = trackingLifecycle(data);
+  const status = normalizeTrackingStatus(lifecycleStatus || String(data.status ?? 'PLACED')) || 'PLACED';
   return {
     orderId,
     orderNumber: formatOrderNumberLabel(orderNumber, orderId),
     restaurantId: String(data.tenantId ?? ''),
     displayName,
-    status: String(data.status ?? 'PLACED'),
+    status,
+    lifecycleStatus: lifecycleStatus || status,
     paymentStatus: String(data.paymentStatus ?? 'pending'),
     grandTotal: Number(data.totalAmount ?? data.total ?? 0),
     createdAt: readTimestamp(data.createdAt),
@@ -358,12 +362,34 @@ export function projectOrderTracking(
   const status = normalizeTrackingStatus(lifecycleStatus || timeline[timeline.length - 1]?.status || 'PLACED');
   const items = readOrderItems(data);
   const grandTotal = Number(data.totalAmount ?? data.total ?? 0);
-  const deliveryPartner = deliveryPartnerLabel(data.deliveryPartner);
-  const trackingUrl = readTrackingUrl(data);
-  const riderName = safeText(data.riderName);
-  const riderPhone = phoneDigits(data.riderPhone);
+  const rawDeliveryMeta =
+    data.deliveryMetadata && typeof data.deliveryMetadata === 'object'
+      ? (data.deliveryMetadata as Record<string, unknown>)
+      : undefined;
+  const assignmentStatus = safeText(rawDeliveryMeta?.assignmentStatus);
+  const isCleared = assignmentStatus === 'cleared';
+  const deliveryPartner = isCleared
+    ? undefined
+    : (safeText(rawDeliveryMeta?.partnerName) ?? deliveryPartnerLabel(data.deliveryPartner));
+  const partnerCode = isCleared ? undefined : safeText(rawDeliveryMeta?.partnerCode);
+  const trackingUrl = isCleared
+    ? undefined
+    : sanitizeHttpsUrlForRead(rawDeliveryMeta?.trackingUrl ?? readTrackingUrl(data));
+  const riderName = isCleared ? undefined : (safeText(rawDeliveryMeta?.riderName) ?? safeText(data.riderName));
+  const riderPhone = isCleared
+    ? undefined
+    : (safeText(rawDeliveryMeta?.riderPhone) ?? phoneDigits(data.riderPhone));
+  const estimatedDeliveryMinutes =
+    !isCleared && typeof rawDeliveryMeta?.estimatedDeliveryMinutes === 'number'
+      ? rawDeliveryMeta.estimatedDeliveryMinutes
+      : undefined;
+  const deliveryInstructions = isCleared ? undefined : safeText(rawDeliveryMeta?.deliveryInstructions);
+  const deliveryLastUpdatedAt =
+    safeText(rawDeliveryMeta?.lastUpdatedAt) ?? readTimestamp(data.deliveryAssignedAt);
   const reviewed = data.reviewed === true || data.feedbackStatus === 'SUBMITTED';
-  const hasDeliveryDetails = Boolean(deliveryPartner || trackingUrl || riderName || riderPhone);
+  const hasDeliveryDetails = Boolean(
+    !isCleared && (deliveryPartner || trackingUrl || riderName || riderPhone),
+  );
   const restaurantSlug = meta?.slug ?? safeText(data.tenantSlug) ?? safeText(data.tenantId);
   const restaurantName = meta?.displayName ?? safeText(data.tenantName) ?? restaurantSlug ?? 'Kitchen';
   const orderNumberValue = readOrderNumber(data);
@@ -389,6 +415,7 @@ export function projectOrderTracking(
           deliveryFee: Number(data.deliveryFee ?? 0),
           packingFee: Number(data.packingFee ?? data.packagingFee ?? 0),
           discountAmount: Number(data.discountAmount ?? 0),
+          tipAmount: Number(data.tipAmount ?? (data.pricing as Record<string, unknown> | undefined)?.tip ?? 0),
           grandTotal,
         }
       : undefined;
@@ -431,9 +458,17 @@ export function projectOrderTracking(
     delivery: hasDeliveryDetails
       ? {
           partner: deliveryPartner,
+          partnerCode,
+          partnerName: deliveryPartner,
           trackingUrl,
           riderName,
           riderPhone,
+          estimatedDeliveryMinutes,
+          deliveryInstructions,
+          assignmentStatus:
+            assignmentStatus ??
+            (riderName || riderPhone ? 'rider_assigned' : 'partner_assigned'),
+          lastUpdatedAt: deliveryLastUpdatedAt,
         }
       : undefined,
     invoice,

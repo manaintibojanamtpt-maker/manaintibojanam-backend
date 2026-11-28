@@ -18,7 +18,7 @@ import { updateMenuItem, updateOrderStatus as apiUpdateOrderStatus } from '../..
 import { updateOwnerOrderStatus, verifyOwnerOrderPayment } from '../../lib/ownerOrdersApi';
 import { orchestrateOwnerDispatch } from '../../lib/ownerDeliveryIntegrationsApi';
 import { OrderStatus } from '../../types';
-import { DELIVERY_PARTNER_OPTIONS, deliveryPartnerLabel, getTrackingUrl, isThirdPartyDeliveryPartner } from '../../lib/deliveryPartners';
+import { DELIVERY_PARTNER_OPTIONS, deliveryPartnerLabel, getTrackingUrl, isThirdPartyDeliveryPartner, validateOwnerDeliveryFields } from '../../lib/deliveryPartners';
 import { phoneDigits, safeNumber, safeText } from '../../lib/safeRenderValue';
 import { OwnerOrderPrepTimer } from '../../lib/ownerOrderPrepTimer';
 import {
@@ -230,7 +230,55 @@ const OwnerOrders: React.FC = () => {
     e.preventDefault();
     if (!dispatchOrder || !tenantId) return;
 
+    const validationError = validateOwnerDeliveryFields(dispatchData);
+    if (validationError) {
+      toast.error(validationError);
+      return;
+    }
+
     const order = orders.find((o) => o.id === dispatchOrder);
+    const etaMinutes = dispatchData.estimatedDeliveryMinutes.trim()
+      ? Number(dispatchData.estimatedDeliveryMinutes.trim())
+      : null;
+
+    if (dispatchMode === 'update') {
+      try {
+        setUpdatingOrderId(dispatchOrder);
+        const result = await updateOwnerOrderDelivery(dispatchOrder, tenantId, {
+          deliveryPartner: dispatchData.deliveryPartner,
+          partnerName: dispatchData.deliveryPartner,
+          trackingUrl: dispatchData.trackingUrl.trim() || null,
+          riderName: dispatchData.riderName.trim() || null,
+          riderPhone: dispatchData.riderPhone.trim() || null,
+          estimatedDeliveryMinutes: etaMinutes,
+        });
+        const savedMeta = result.deliveryMetadata ?? {};
+        setOrders((currentOrders) =>
+          currentOrders.map((o) =>
+            o.id === dispatchOrder
+              ? {
+                  ...o,
+                  deliveryMetadata: savedMeta,
+                  deliveryPartner: (savedMeta.partnerName as string | undefined) ?? dispatchData.deliveryPartner,
+                  trackingUrl: (savedMeta.trackingUrl as string | undefined) ?? undefined,
+                  trackingLink: (savedMeta.trackingUrl as string | undefined) ?? undefined,
+                  riderName: (savedMeta.riderName as string | undefined) ?? undefined,
+                  riderPhone: (savedMeta.riderPhone as string | undefined) ?? undefined,
+                }
+              : o,
+          ),
+        );
+        toast.success('Delivery partner and rider details updated.');
+        setDispatchModalOpen(false);
+        setDispatchOrder(null);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Failed to update delivery details';
+        toast.error(message);
+      } finally {
+        setUpdatingOrderId(null);
+      }
+      return;
+    }
 
     try {
       setUpdatingOrderId(dispatchOrder);
@@ -662,10 +710,7 @@ const OwnerOrders: React.FC = () => {
 
                   {orderStatus === 'PREPARING' && (
                     <button
-                      onClick={() => {
-                        setDispatchOrder(order.id);
-                        setDispatchModalOpen(true);
-                      }}
+                      onClick={() => openDispatchModal(order, 'dispatch')}
                       className="col-span-2 flex items-center justify-center px-4 py-3 sm:py-2 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-700 transition-colors"
                     >
                       <Truck className="w-4 h-4 mr-2" /> Dispatch Order
@@ -674,6 +719,12 @@ const OwnerOrders: React.FC = () => {
 
                   {orderStatus === 'OUT_FOR_DELIVERY' && (
                     <>
+                      <button
+                        onClick={() => openDispatchModal(order, 'update')}
+                        className="col-span-2 flex items-center justify-center px-4 py-3 sm:py-2 bg-blue-600/90 text-white text-sm font-medium rounded-lg hover:bg-blue-700 transition-colors"
+                      >
+                        <Truck className="w-4 h-4 mr-2" /> Update / Reassign Rider
+                      </button>
                       <button
                         onClick={() => updateOrderStatus(order.id, 'DELIVERED')}
                         className="col-span-2 flex items-center justify-center px-4 py-3 sm:py-2 bg-green-600 text-white text-sm font-medium rounded-lg hover:bg-green-700 transition-colors"
@@ -858,7 +909,7 @@ const OwnerOrders: React.FC = () => {
           <div className="flex w-full max-w-md max-h-[min(92dvh,720px)] flex-col rounded-t-3xl sm:rounded-2xl bg-white shadow-2xl dark:bg-[#141416] sm:max-h-[90dvh]">
             <div className="flex-shrink-0 border-b border-gray-200 px-5 py-4 dark:border-white/10">
               <h2 className="flex items-center text-xl font-bold text-gray-900 dark:text-white">
-                <Truck className="mr-2 h-5 w-5 text-blue-500" /> Dispatch Delivery
+                <Truck className="mr-2 h-5 w-5 text-blue-500" /> {dispatchMode === 'update' ? 'Update / Reassign Delivery' : 'Dispatch Delivery'}
               </h2>
             </div>
 
@@ -917,16 +968,68 @@ const OwnerOrders: React.FC = () => {
                   </div>
                 </div>
 
-                <label className="flex items-center gap-2">
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">Estimated Delivery (minutes, optional)</label>
                   <input
-                    type="checkbox"
-                    id="notifyCustomer"
-                    checked={dispatchData.notifyCustomer}
-                    onChange={(e) => setDispatchData({ ...dispatchData, notifyCustomer: e.target.checked })}
-                    className="rounded text-brand-primary focus:ring-brand-primary"
+                    type="number"
+                    min={1}
+                    max={240}
+                    className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-gray-900 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
+                    placeholder="25"
+                    value={dispatchData.estimatedDeliveryMinutes}
+                    onChange={(e) => setDispatchData({ ...dispatchData, estimatedDeliveryMinutes: e.target.value })}
                   />
-                  <span className="text-sm text-gray-600 dark:text-gray-400">Notify customer via WhatsApp/Push</span>
-                </label>
+                </div>
+
+                {dispatchMode === 'dispatch' ? (
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      id="notifyCustomer"
+                      checked={dispatchData.notifyCustomer}
+                      onChange={(e) => setDispatchData({ ...dispatchData, notifyCustomer: e.target.checked })}
+                      className="rounded text-brand-primary focus:ring-brand-primary"
+                    />
+                    <span className="text-sm text-gray-600 dark:text-gray-400">Notify customer via WhatsApp/Push</span>
+                  </label>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!!updatingOrderId}
+                    onClick={async () => {
+                      if (!dispatchOrder || !tenantId) return;
+                      try {
+                        setUpdatingOrderId(dispatchOrder);
+                        await updateOwnerOrderDelivery(dispatchOrder, tenantId, { clear: true });
+                        setOrders((currentOrders) =>
+                          currentOrders.map((o) =>
+                            o.id === dispatchOrder
+                              ? {
+                                  ...o,
+                                  deliveryMetadata: { assignmentStatus: 'cleared' },
+                                  deliveryPartner: undefined,
+                                  trackingUrl: undefined,
+                                  trackingLink: undefined,
+                                  riderName: undefined,
+                                  riderPhone: undefined,
+                                }
+                              : o,
+                          ),
+                        );
+                        toast.success('Cleared outdated delivery tracking details.');
+                        setDispatchModalOpen(false);
+                        setDispatchOrder(null);
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : 'Failed to clear delivery details');
+                      } finally {
+                        setUpdatingOrderId(null);
+                      }
+                    }}
+                    className="text-xs font-medium text-red-600 hover:text-red-500 underline"
+                  >
+                    Clear delivery tracking details
+                  </button>
+                )}
               </div>
 
               <div className="grid flex-shrink-0 grid-cols-2 gap-3 border-t border-gray-200 px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] dark:border-white/10">
@@ -945,7 +1048,7 @@ const OwnerOrders: React.FC = () => {
                   disabled={!!updatingOrderId}
                   className="min-h-[48px] rounded-xl bg-blue-600 px-4 py-2.5 font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
                 >
-                  {updatingOrderId ? 'Saving…' : 'Confirm Dispatch'}
+                  {updatingOrderId ? 'Saving…' : dispatchMode === 'update' ? 'Save Delivery Details' : 'Confirm Dispatch'}
                 </button>
               </div>
             </form>

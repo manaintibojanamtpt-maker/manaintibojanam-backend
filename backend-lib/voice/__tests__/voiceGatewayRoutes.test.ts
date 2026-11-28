@@ -162,8 +162,40 @@ describe('Voice Gateway HTTP Routes', () => {
         assert.equal(res.status, 200);
         assert.equal(res.headers.get('content-type'), 'audio/wav');
         assert.equal(res.headers.get('x-voice-provider'), 'sarvam');
+        assert.equal(res.headers.get('x-voice-speaker'), 'kavitha_te_conversation');
+        assert.equal(res.headers.get('x-voice-authentic-aparna'), 'true');
         const buf = Buffer.from(await res.arrayBuffer());
         assert.equal(buf.toString('utf8'), 'RIFF-wav-header-and-sound');
+      } finally {
+        server.close();
+      }
+    });
+
+    it('returns 400 when invalid speaker is requested on Bulbul v4', async () => {
+      process.env.FF_OB_VOICE_PROVIDER = 'sarvam';
+      process.env.SARVAM_API_KEY = 'valid-sarvam-key';
+
+      const app = express();
+      app.use(express.json());
+      app.use('/api/voice', createVoiceTtsRoute());
+
+      const server = app.listen(0);
+      const port = (server.address() as any).port;
+
+      try {
+        const res = await fetch(`http://localhost:${port}/api/voice/tts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: 'Hello',
+            lang: 'en-IN',
+            voiceId: 'aditya',
+          }),
+        });
+
+        assert.equal(res.status, 400);
+        const data = await res.json();
+        assert.equal(data.code, 'TTS_PROVIDER_ERROR');
       } finally {
         server.close();
       }

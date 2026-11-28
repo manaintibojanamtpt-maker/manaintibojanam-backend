@@ -180,6 +180,108 @@ describe('Sarvam AI Voice Providers', () => {
       assert.ok(result.audioBuffer.length > 0);
     });
 
+    it('synthesizes speech with Bulbul v4 authentic Telugu Aparna persona (kavitha_te_conversation)', async () => {
+      let capturedPayload: any;
+      const sampleAudioBase64 = Buffer.from('RIFF....WAVEfmt ').toString('base64');
+      globalThis.fetch = (async (url: string, init: any) => {
+        capturedPayload = JSON.parse(init.body);
+        return new Response(JSON.stringify({ audios: [sampleAudioBase64] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as any;
+
+      const provider = new SarvamTtsProvider({ apiKey: 'test-tts-key', model: 'bulbul:v4-flash' });
+      const result = await provider.generateSpeech({
+        text: 'Mee biryani order confirm ayindi',
+        language: 'te-IN',
+        voiceId: 'aparna',
+      });
+
+      assert.equal(result.provider, 'sarvam');
+      assert.equal(result.speaker, 'kavitha_te_conversation');
+      assert.equal(result.model, 'bulbul:v4-flash');
+      assert.equal(capturedPayload.speaker, 'kavitha_te_conversation');
+      assert.equal(capturedPayload.target_language_code, 'te-IN');
+      assert.equal(capturedPayload.model, 'bulbul:v4-flash');
+    });
+
+    it('synthesizes speech with Bulbul v4 authentic English Aparna persona (simran_en_customer)', async () => {
+      let capturedPayload: any;
+      const sampleAudioBase64 = Buffer.from('RIFF....WAVEfmt ').toString('base64');
+      globalThis.fetch = (async (url: string, init: any) => {
+        capturedPayload = JSON.parse(init.body);
+        return new Response(JSON.stringify({ audios: [sampleAudioBase64] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as any;
+
+      const provider = new SarvamTtsProvider({ apiKey: 'test-tts-key', model: 'bulbul:v4-flash' });
+      const result = await provider.generateSpeech({
+        text: 'Your biryani order has been placed',
+        language: 'en-IN',
+        voiceId: 'aparna',
+      });
+
+      assert.equal(result.speaker, 'simran_en_customer');
+      assert.equal(capturedPayload.speaker, 'simran_en_customer');
+      assert.equal(capturedPayload.target_language_code, 'en-IN');
+    });
+
+    it('synthesizes speech with Bulbul v4 authentic Hindi Aparna persona (ishita_enhi_customer)', async () => {
+      let capturedPayload: any;
+      const sampleAudioBase64 = Buffer.from('RIFF....WAVEfmt ').toString('base64');
+      globalThis.fetch = (async (url: string, init: any) => {
+        capturedPayload = JSON.parse(init.body);
+        return new Response(JSON.stringify({ audios: [sampleAudioBase64] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as any;
+
+      const provider = new SarvamTtsProvider({ apiKey: 'test-tts-key', model: 'bulbul:v4-flash' });
+      const result = await provider.generateSpeech({
+        text: 'Aapka order confirm ho gaya hai',
+        language: 'hi-IN',
+        voiceId: 'aparna',
+      });
+
+      assert.equal(result.speaker, 'ishita_enhi_customer');
+      assert.equal(capturedPayload.speaker, 'ishita_enhi_customer');
+      assert.equal(capturedPayload.target_language_code, 'hi-IN');
+    });
+
+    it('rejects male aditya speaker for Aparna on Bulbul v4', async () => {
+      const provider = new SarvamTtsProvider({ apiKey: 'test-tts-key', model: 'bulbul:v4-flash' });
+      await assert.rejects(
+        provider.generateSpeech({
+          text: 'Hello',
+          language: 'en-IN',
+          voiceId: 'aditya',
+        }),
+        (err: any) =>
+          err instanceof VoiceProviderError &&
+          err.statusCode === 400 &&
+          err.message.includes('incompatible with authentic Aparna persona'),
+      );
+    });
+
+    it('rejects unsupported speaker on Bulbul v4 without fallback to v3', async () => {
+      const provider = new SarvamTtsProvider({ apiKey: 'test-tts-key', model: 'bulbul:v4-flash' });
+      await assert.rejects(
+        provider.generateSpeech({
+          text: 'Hello',
+          language: 'en-IN',
+          voiceId: 'unknown_alien',
+        }),
+        (err: any) =>
+          err instanceof VoiceProviderError &&
+          err.statusCode === 400 &&
+          err.message.includes('Unsupported speaker identifier'),
+      );
+    });
+
     it('normalizes TTS rate limit to TTS_RATE_LIMIT', async () => {
       globalThis.fetch = (async () => {
         return new Response('Rate limited', { status: 429 });
