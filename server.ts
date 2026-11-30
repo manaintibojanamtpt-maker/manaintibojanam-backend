@@ -120,6 +120,7 @@ import { registerVoiceAgentToolsRoutes } from "./backend-lib/voice/voiceAgentToo
 import { createServer } from "http";
 import { createVoiceTtsRoute } from "./backend-lib/api/routes/voiceTtsRoute.js";
 import { createVoiceSttRoute } from "./backend-lib/voice/voiceSttRoute.js";
+import { createLiveKitTokenRoute } from "./backend-lib/voice/livekitTokenRoute.js";
 import { registerBhojanOsVoiceRoutes } from "./backend-lib/voice/bhojanOsVoiceRoutes.js";
 import { setupVoiceGatewayWebSocket } from "./backend-lib/voice/voiceGatewayWs.js";
 import { processVoiceAssistantTurn } from "./backend-lib/voice/voiceTurnProcessor.js";
@@ -3718,6 +3719,22 @@ registerAiGatewayRoutes(app, {
 
 app.use('/api/voice', optionalFirebaseToken, createVoiceTtsRoute());
 app.use('/api/voice', optionalFirebaseToken, createVoiceSttRoute({ db }));
+app.use('/api/voice', createLiveKitTokenRoute({
+  verifyFirebaseToken,
+  resolveTenant: async (tenantIdOrSlug: string) => {
+    if (!_db) return { exists: true, tenantId: tenantIdOrSlug };
+    const byId = await loadTenantRecord(tenantIdOrSlug);
+    if (byId.exists) {
+      return { exists: true, tenantId: tenantIdOrSlug, status: byId.status };
+    }
+    const slugSnap = await _db.collection("tenants").where("slug", "==", tenantIdOrSlug).limit(1).get();
+    if (!slugSnap.empty) {
+      const doc = slugSnap.docs[0];
+      return { exists: true, tenantId: doc.id, status: doc.data()?.status as string | undefined };
+    }
+    return { exists: false };
+  },
+}));
 registerBhojanOsVoiceRoutes(app, {
   db,
   fieldValue: FieldValue,
