@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { Router, type RequestHandler } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
-import { AccessToken } from 'livekit-server-sdk';
+import { AccessToken, TrackSource } from 'livekit-server-sdk';
 
 export interface LiveKitEnvConfig {
   url: string;
@@ -204,6 +204,7 @@ export function createLiveKitTokenRoute(options: LiveKitTokenRouteOptions): Rout
       roomJoin: true,
       room: roomName,
       canPublish: true,
+      canPublishSources: [TrackSource.MICROPHONE],
       canSubscribe: true,
       canPublishData: true,
       roomCreate: false,

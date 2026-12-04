@@ -752,4 +752,30 @@ describe('Phase 3.3G.4G — LiveKit customer-voice tenant authorization', () => 
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
+
+  it('L5. customer token can publish microphone only — no camera / screen-share tracks', async () => {
+    const reg = makeRegistry();
+    const app = makeApp(reg);
+    const server = http.createServer(app);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${(server.address() as any).port}`;
+    try {
+      const res = await post(base, 'Bearer customer_no_claim', { tenantId: 'tenant_a' });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.ok(typeof body.token === 'string');
+      const claims = await new TokenVerifier(env.LIVEKIT_API_KEY!, env.LIVEKIT_API_SECRET!).verify(body.token);
+      // canPublishSources restricts publishable tracks to microphone only
+      // livekit-server-sdk serialises TrackSource as the lowercase string name in the JWT payload
+      const sources: unknown[] = claims.video?.canPublishSources || [];
+      assert.equal(sources.length, 1, 'exactly one track source must be allowed');
+      assert.equal(sources[0], 'microphone', 'allowed track source must be microphone');
+      // ensure video subscribe is still enabled (client needs to receive instructor's feed)
+      assert.equal(claims.video?.canSubscribe, true, 'customer must be able to subscribe to audio/video tracks');
+      // data channel (for chat/metadata) remains unrestricted
+      assert.equal(claims.video?.canPublishData, true, 'data channel must remain open');
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });
