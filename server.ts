@@ -114,6 +114,7 @@ import { registerAiGatewayRoutes } from "./backend-lib/ai/registerAiGatewayRoute
 import { createServer } from "http";
 import { createVoiceTtsRoute } from "./backend-lib/api/routes/voiceTtsRoute.js";
 import { createVoiceSttRoute } from "./backend-lib/voice/voiceSttRoute.js";
+import { createLiveKitTokenRoute } from "./backend-lib/voice/livekitTokenRoute.js";
 import { registerBhojanOsVoiceRoutes } from "./backend-lib/voice/bhojanOsVoiceRoutes.js";
 import { setupVoiceGatewayWebSocket } from "./backend-lib/voice/voiceGatewayWs.js";
 import { processVoiceAssistantTurn } from "./backend-lib/voice/voiceTurnProcessor.js";
@@ -1581,6 +1582,13 @@ const shouldBypassTenantValidation = (path: string, method = "GET") => {
     path.startsWith("/api/marketplace/checkout/") ||
     path.startsWith("/api/marketplace/orders");
 
+  // Narrowest safe LiveKit exemptions (never exempt /api/voice/* broadly):
+  // 1. Readiness probe: non-sensitive status only
+  // 2. Token route: runs its own verifyFirebaseToken, rate limit, and tenant validation
+  const isLiveKitRoute =
+    (isSafeRead && path === "/api/voice/livekit/health") ||
+    (method.toUpperCase() === "POST" && path === "/api/voice/livekit/token");
+
   return (
     path.startsWith("/api/health") ||
     path.startsWith("/api/server-time") ||
@@ -1598,6 +1606,7 @@ const shouldBypassTenantValidation = (path: string, method = "GET") => {
     path.startsWith("/api/auth/") ||
     isMarketplaceCatalogRead ||
     isMarketplaceCustomerRoute ||
+    isLiveKitRoute ||
     path.startsWith("/api/ai/")
   );
 };
@@ -3723,6 +3732,23 @@ registerAiGatewayRoutes(app, {
 
 app.use('/api/voice', optionalFirebaseToken, createVoiceTtsRoute());
 app.use('/api/voice', optionalFirebaseToken, createVoiceSttRoute({ db }));
+app.use('/api/voice', createLiveKitTokenRoute({
+  verifyFirebaseToken,
+  resolveTenant: async (tenantIdOrSlug: string) => {
+    // Fail closed: an unavailable Firestore must never mint a token for an unknown tenant.
+    if (!_db) return { exists: false, unavailable: true };
+    const byId = await loadTenantRecord(tenantIdOrSlug);
+    if (byId.exists) {
+      return { exists: true, tenantId: tenantIdOrSlug, status: byId.status };
+    }
+    const slugSnap = await _db.collection("tenants").where("slug", "==", tenantIdOrSlug).limit(1).get();
+    if (!slugSnap.empty) {
+      const doc = slugSnap.docs[0];
+      return { exists: true, tenantId: doc.id, status: doc.data()?.status as string | undefined };
+    }
+    return { exists: false };
+  },
+}));
 registerBhojanOsVoiceRoutes(app, {
   db,
   fieldValue: FieldValue,
