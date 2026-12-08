@@ -50,6 +50,8 @@ const MAX_CART_ITEM_QTY = 20;
 const SESSION_TTL_MS = 30 * 60 * 1000;
 const TURN_CACHE_TTL_MS = 2 * 60 * 1000;
 const MAX_HISTORY_MESSAGES = 14;
+const KEYTERMS_CACHE_TTL_MS = 5 * 60 * 1000;
+const keytermsCache = new Map<string, { terms: string[]; expiresAt: number }>();
 const DEFAULT_LAT = 17.4401;
 const DEFAULT_LNG = 78.3489;
 
@@ -1129,7 +1131,16 @@ export function createAparnaVoiceRoute(options: AparnaVoiceRouteOptions): Router
 
         let keyterms: string[] = [];
         if (session.tenantId) {
-          keyterms = await fetchRestaurantDishesKeyterms(options.db, session.tenantId, 40).catch(() => []);
+          const cachedKt = keytermsCache.get(session.tenantId);
+          if (cachedKt && cachedKt.expiresAt > Date.now()) {
+            keyterms = cachedKt.terms;
+          } else {
+            keyterms = await fetchRestaurantDishesKeyterms(options.db, session.tenantId, 40).catch(() => []);
+            keytermsCache.set(session.tenantId, {
+              terms: keyterms,
+              expiresAt: Date.now() + KEYTERMS_CACHE_TTL_MS,
+            });
+          }
         }
         const sanitized = sanitizeKeyterms(keyterms, 50, 64);
 
@@ -1182,8 +1193,8 @@ export function createAparnaVoiceRoute(options: AparnaVoiceRouteOptions): Router
         let audioPayload: Record<string, unknown> = {};
         if (includeAudio) {
           const tts = await (options.synthesizeSpeech
-            ? options.synthesizeSpeech(retryReply, { lang: detectedLang })
-            : generateTtsAudio(retryReply, { lang: detectedLang })
+            ? options.synthesizeSpeech(retryReply, { lang: detectedLang, voiceId: 'aparna' })
+            : generateTtsAudio(retryReply, { lang: detectedLang, voiceId: 'aparna' })
           ).catch(() => null);
           if (tts && tts.audioBuffer.length > 0) {
             audioPayload = {
@@ -1295,8 +1306,8 @@ export function createAparnaVoiceRoute(options: AparnaVoiceRouteOptions): Router
         stage = 'tts';
         logStage('tts_start', { replyLang });
         const tts = await (options.synthesizeSpeech
-          ? options.synthesizeSpeech(finalReply, { lang: replyLang })
-          : generateTtsAudio(finalReply, { lang: replyLang }));
+          ? options.synthesizeSpeech(finalReply, { lang: replyLang, voiceId: 'aparna' })
+          : generateTtsAudio(finalReply, { lang: replyLang, voiceId: 'aparna' }));
         if (!tts || !tts.audioBuffer || tts.audioBuffer.length === 0) {
           throw Object.assign(new Error('TTS synthesized empty audio payload'), {
             statusCode: 502,

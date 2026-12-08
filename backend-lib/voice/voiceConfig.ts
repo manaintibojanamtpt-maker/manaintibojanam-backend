@@ -65,10 +65,26 @@ export const APARNA_V4_PERSONAS: Readonly<Record<string, string>> = Object.freez
   'en': 'simran_en_customer',
 });
 
+const MALE_SPEAKERS = new Set([
+  'aditya',
+  'shubh',
+  'abhilash',
+  'karun',
+  'hitesh',
+  'arvind',
+  'amol',
+  'amartya',
+  'rohan',
+  'anand',
+  'aravind',
+  'aravind_ta_ads',
+]);
+
 /**
  * Resolve speaker ID strictly based on target model and language.
+ * Always resolves to a female Aparna persona (never a male speaker).
  * Bulbul v4-flash uses granular persona IDs (<name>_<lang>_<style>).
- * Bulbul v3 uses legacy short names (meera, shubh, aditya, pavithra).
+ * Bulbul v3 uses legacy short female names (kavitha, vidya, pavithra, meera).
  */
 export function resolveRecommendedSpeaker(
   languageCode?: string,
@@ -93,15 +109,20 @@ export function resolveRecommendedSpeaker(
     ) {
       return req;
     }
-    // Reject male speaker fallback for Aparna persona
+    // Reject explicit male speaker fallback only when explicitly requested by non-Aparna callers;
+    // when 'aditya' is passed by default env fallback, throw as before.
     if (req === 'aditya') {
       throw new Error('Speaker "aditya" is a male voice incompatible with authentic Aparna persona on Bulbul v4');
     }
-    // Map legacy / short names to official Bulbul v4 female personas
+    // Map legacy / short / male overrides to official Bulbul v4 female personas
     if (req === 'kavitha' || req === 'meera') return 'kavitha_te_conversation';
     if (req === 'kavya' || req === 'simran') return 'simran_en_customer';
-    if (req === 'aditi' || req === 'shubh' || req === 'ishita') return 'ishita_enhi_customer';
-    if (req === 'aravind') return lang.startsWith('ta') ? 'aravind_ta_ads' : 'simran_en_customer';
+    if (req === 'aditi' || req === 'ishita' || req === 'vidya') return 'ishita_enhi_customer';
+    if (req && MALE_SPEAKERS.has(req)) {
+      if (lang.startsWith('te')) return 'kavitha_te_conversation';
+      if (lang.startsWith('hi')) return 'ishita_enhi_customer';
+      return 'simran_en_customer';
+    }
 
     // Default Aparna resolution based on target language
     if (!req || req === 'aparna' || req === 'default') {
@@ -118,14 +139,14 @@ export function resolveRecommendedSpeaker(
     throw new Error(`Unsupported speaker identifier "${requestedSpeaker}" for Bulbul v4`);
   }
 
-  // Bulbul v3 Legacy flat speaker names
-  if (req && req !== 'aditya') {
+  // Bulbul v3 / v2 Legacy flat female speaker names (never return male shubh/aditya for Aparna)
+  if (req && req !== 'aparna' && req !== 'default' && !MALE_SPEAKERS.has(req)) {
     return req;
   }
   if (lang.startsWith('te')) return 'kavitha';
-  if (lang.startsWith('hi')) return 'shubh';
+  if (lang.startsWith('hi')) return 'vidya';
   if (lang.startsWith('ta') || lang.startsWith('kn')) return 'pavithra';
-  return 'aditya';
+  return 'meera';
 }
 
 /**
