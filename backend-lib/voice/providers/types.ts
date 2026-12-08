@@ -57,6 +57,7 @@ export interface SttRequest {
   readonly mimeType?: string;
   readonly language?: string;
   readonly mode?: SaarasSttMode;
+  readonly model?: string;
   readonly prompt?: string;
   readonly withDiarization?: boolean;
   readonly keyterms?: readonly string[];
@@ -118,6 +119,7 @@ export interface TtsRequest {
   readonly text: string;
   readonly language?: string;
   readonly voiceId?: string;
+  readonly model?: string;
   readonly pace?: number;
   readonly audioFormat?: 'mp3' | 'wav' | 'aac' | 'opus';
 }

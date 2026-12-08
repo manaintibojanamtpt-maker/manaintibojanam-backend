@@ -65,6 +65,53 @@ export const APARNA_V4_PERSONAS: Readonly<Record<string, string>> = Object.freez
   'en': 'simran_en_customer',
 });
 
+export const APARNA_V4_SPEAKERS: Readonly<Record<string, string>> = Object.freeze({
+  'hi-in': 'aparna_hi_customer',
+  'hi': 'aparna_hi_customer',
+  'en-in': 'aparna_en_companion',
+  'en': 'aparna_en_companion',
+  'te-in': 'kavitha_te_conversation',
+  'te': 'kavitha_te_conversation',
+  'mr-in': 'ishita_mr_conversational',
+  'mr': 'ishita_mr_conversational',
+});
+
+const V3_SHORT_SPEAKERS_DISALLOWED_ON_V4 = new Set([
+  'priya',
+  'ishita',
+  'vidya',
+]);
+
+/**
+ * Resolve Aparna's explicit Bulbul v4-flash persona ID for a target language.
+ * Never returns v3 short speaker IDs (priya, ishita, vidya) or male voices.
+ */
+export function resolveAparnaV4Speaker(
+  languageCode?: string,
+  requestedSpeaker?: string,
+): string {
+  const req = requestedSpeaker?.trim()?.toLowerCase();
+  if (req && req !== 'aparna' && req !== 'default') {
+    if (V3_SHORT_SPEAKERS_DISALLOWED_ON_V4.has(req) || MALE_SPEAKERS.has(req)) {
+      throw new Error(`Unsupported Bulbul v4 Aparna speaker "${requestedSpeaker}"`);
+    }
+    if (req.includes('_') && req.split('_').length >= 3) {
+      return req;
+    }
+    throw new Error(`Unsupported Bulbul v4 Aparna speaker "${requestedSpeaker}"`);
+  }
+
+  const lang = (languageCode || '').trim().toLowerCase();
+  if (lang && APARNA_V4_SPEAKERS[lang]) {
+    return APARNA_V4_SPEAKERS[lang];
+  }
+  const base = lang.split('-')[0];
+  if (base && APARNA_V4_SPEAKERS[base]) {
+    return APARNA_V4_SPEAKERS[base];
+  }
+  return 'aparna_hi_customer';
+}
+
 const MALE_SPEAKERS = new Set([
   'aditya',
   'shubh',
@@ -109,15 +156,17 @@ export function resolveRecommendedSpeaker(
     ) {
       return req;
     }
-    // Reject explicit male speaker fallback only when explicitly requested by non-Aparna callers;
-    // when 'aditya' is passed by default env fallback, throw as before.
+    // Reject explicit male or v3 short speaker IDs on Bulbul v4
     if (req === 'aditya') {
       throw new Error('Speaker "aditya" is a male voice incompatible with authentic Aparna persona on Bulbul v4');
     }
-    // Map legacy / short / male overrides to official Bulbul v4 female personas
+    if (req && V3_SHORT_SPEAKERS_DISALLOWED_ON_V4.has(req)) {
+      throw new Error(`v3 speaker identifier "${requestedSpeaker}" cannot be used with ${normModel}`);
+    }
+    // Map legacy short names (kavitha, meera, kavya, simran, aditi) if explicitly requested
     if (req === 'kavitha' || req === 'meera') return 'kavitha_te_conversation';
     if (req === 'kavya' || req === 'simran') return 'simran_en_customer';
-    if (req === 'aditi' || req === 'ishita' || req === 'vidya') return 'ishita_enhi_customer';
+    if (req === 'aditi') return 'ishita_enhi_customer';
     if (req && MALE_SPEAKERS.has(req)) {
       if (lang.startsWith('te')) return 'kavitha_te_conversation';
       if (lang.startsWith('hi')) return 'ishita_enhi_customer';
@@ -139,22 +188,14 @@ export function resolveRecommendedSpeaker(
     throw new Error(`Unsupported speaker identifier "${requestedSpeaker}" for Bulbul v4`);
   }
 
-  // Bulbul v3 / v2 Legacy flat female speaker names (verified against bulbul:v3 catalog)
-  // Valid v3 female voices: priya, ishita, kavitha, simran, kavya, neha, pooja, shreya, roopa, tanya, shruti, suhani, rupali, ritu
-  if (
-    req &&
-    req !== 'aparna' &&
-    req !== 'default' &&
-    req !== 'vidya' &&
-    req !== 'meera' &&
-    !MALE_SPEAKERS.has(req)
-  ) {
+  // Bulbul v3 Legacy flat speaker names (aparnaVoiceRoute uses bulbul:v4-flash + resolveAparnaV4Speaker)
+  if (req && req !== 'aditya') {
     return req;
   }
-  if (lang.startsWith('te')) return 'priya';
-  if (lang.startsWith('hi')) return 'priya';
-  if (lang.startsWith('ta') || lang.startsWith('kn')) return 'ishita';
-  return 'ishita';
+  if (lang.startsWith('te')) return 'kavitha';
+  if (lang.startsWith('hi')) return 'shubh';
+  if (lang.startsWith('ta') || lang.startsWith('kn')) return 'pavithra';
+  return 'aditya';
 }
 
 /**

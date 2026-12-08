@@ -74,9 +74,10 @@ export class SarvamTtsProvider implements ITtsProvider {
       }
     }
 
+    const effectiveModel = request.model ? normalizeTtsModel(request.model) : this.model;
     let speaker: string;
     try {
-      speaker = resolveRecommendedSpeaker(languageCode, request.voiceId || this.defaultVoice, this.model);
+      speaker = resolveRecommendedSpeaker(languageCode, request.voiceId || this.defaultVoice, effectiveModel);
     } catch (err: any) {
       throw new VoiceProviderError({
         message: err?.message || 'Invalid or unsupported speaker requested',
@@ -86,7 +87,7 @@ export class SarvamTtsProvider implements ITtsProvider {
       });
     }
 
-    const isBulbulV3OrV4 = this.model.startsWith('bulbul:v3') || this.model.startsWith('bulbul:v4');
+    const isBulbulV3OrV4 = effectiveModel.startsWith('bulbul:v3') || effectiveModel.startsWith('bulbul:v4');
     const payload: Record<string, any> = {
       inputs: [text],
       target_language_code: languageCode,
@@ -94,7 +95,7 @@ export class SarvamTtsProvider implements ITtsProvider {
       pace: request.pace ?? 1.0,
       speech_sample_rate: 22050,
       enable_preprocessing: true,
-      model: this.model,
+      model: effectiveModel,
     };
     if (!isBulbulV3OrV4) {
       payload.pitch = 0;
@@ -208,7 +209,7 @@ export class SarvamTtsProvider implements ITtsProvider {
       contentType,
       provider: 'sarvam',
       speaker,
-      model: this.model,
+      model: effectiveModel,
       durationMs: Date.now() - startTs,
     };
   }

@@ -93,25 +93,15 @@ describe('Sarvam Mocked Contract & Parameter Serialization Tests (Mocked Fetch)'
       assert.ok(result.audioBuffer);
     });
 
-    it('safely falls back from bulbul:v4-flash to bulbul:v3 when persona ID returns 400/422', async () => {
-      const mockWavHeader = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]);
-      const mockAudioBase64 = mockWavHeader.toString('base64');
-
+    it('does not silently fall back from bulbul:v4-flash to bulbul:v3 when persona ID returns 400/422', async () => {
       const calls: any[] = [];
       globalThis.fetch = (async (url: string, init: any) => {
         const body = JSON.parse(init.body);
         calls.push({ url, body });
-        if (calls.length === 1) {
-          return {
-            ok: false,
-            status: 400,
-            text: async () => 'Invalid persona/speaker ID for v4-flash',
-          } as any;
-        }
         return {
-          ok: true,
-          status: 200,
-          json: async () => ({ audios: [mockAudioBase64] }),
+          ok: false,
+          status: 400,
+          text: async () => 'Invalid persona/speaker ID for v4-flash',
         } as any;
       }) as typeof fetch;
 
@@ -120,16 +110,17 @@ describe('Sarvam Mocked Contract & Parameter Serialization Tests (Mocked Fetch)'
         model: 'bulbul:v4-flash',
       });
 
-      const result = await provider.generateSpeech({
-        text: 'नमस्ते, आपका स्वागत है।',
-        language: 'hi-IN',
-      });
+      await assert.rejects(
+        () =>
+          provider.generateSpeech({
+            text: 'नमस्ते, आपका स्वागत है।',
+            language: 'hi-IN',
+          }),
+        /Sarvam TTS invalid request \(400\)/,
+      );
 
-      assert.equal(calls.length, 2);
+      assert.equal(calls.length, 1);
       assert.equal(calls[0].body.model, 'bulbul:v4-flash');
-      assert.equal(calls[1].body.model, 'bulbul:v3');
-      assert.equal(calls[1].body.speaker, 'shubh');
-      assert.equal(result.contentType, 'audio/wav');
     });
   });
 

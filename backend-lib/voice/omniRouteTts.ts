@@ -48,7 +48,7 @@ export function resetTtsProviderForTests(): void {
 
 export async function generateTtsAudio(
   text: string,
-  options?: { voiceId?: string; lang?: string },
+  options?: { voiceId?: string; lang?: string; model?: string },
 ): Promise<{ audioBuffer: Buffer; contentType: string; provider: string; speaker?: string; model?: string }> {
   const provider = getTtsProvider();
   const config = readVoiceConfig();
@@ -62,6 +62,7 @@ export async function generateTtsAudio(
         text,
         voiceId: options?.voiceId,
         language: options?.lang,
+        model: options?.model,
       },
       controller.signal,
     );

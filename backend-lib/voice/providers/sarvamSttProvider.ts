@@ -57,10 +57,11 @@ export class SarvamSttProvider implements ISttProvider {
       ? 'aac'
       : 'wav';
 
+    const effectiveModel = request.model ? normalizeSttModel(request.model) : this.model;
     const formData = new FormData();
     const blob = new Blob([new Uint8Array(request.audioBuffer)], { type: mimeType });
     formData.append('file', blob, `input.${extension}`);
-    formData.append('model', this.model);
+    formData.append('model', effectiveModel);
     if (language) {
       formData.append('language_code', language);
     }

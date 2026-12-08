@@ -40,7 +40,7 @@ import {
 } from '../marketplace/projectSearch.js';
 import { loadTenantBySlug } from '../marketplace/marketplaceTenantLoader.js';
 import { generateTtsAudio } from './omniRouteTts.js';
-import { readVoiceConfig } from './voiceConfig.js';
+import { readVoiceConfig, resolveAparnaV4Speaker } from './voiceConfig.js';
 import { fetchRestaurantDishesKeyterms, sanitizeKeyterms } from './voiceKeyterms.js';
 import { getSttProvider } from './voiceSttRoute.js';
 import { detectLanguage, sanitizeTechnicalIds } from './voiceTurnProcessor.js';
@@ -97,11 +97,12 @@ export interface AparnaVoiceRouteOptions {
     audioBuffer: Buffer;
     mimeType: string;
     language: string;
+    model?: string;
     keyterms?: string[];
   }) => Promise<{ transcript: string; language?: string; confidence?: number }>;
   synthesizeSpeech?: (
     text: string,
-    options: { lang?: string },
+    options: { lang?: string; voiceId?: string; model?: string },
   ) => Promise<{
     audioBuffer: Buffer;
     contentType: string;
@@ -1149,6 +1150,7 @@ export function createAparnaVoiceRoute(options: AparnaVoiceRouteOptions): Router
               audioBuffer,
               mimeType,
               language: preferredLang,
+              model: 'saaras:v4',
               keyterms: sanitized.length > 0 ? sanitized : undefined,
             })
           : await (async () => {
@@ -1162,6 +1164,7 @@ export function createAparnaVoiceRoute(options: AparnaVoiceRouteOptions): Router
                     mimeType,
                     language: preferredLang,
                     mode: 'transcribe',
+                    model: 'saaras:v4',
                     keyterms: sanitized.length > 0 ? sanitized : undefined,
                   },
                   controller.signal,
@@ -1192,9 +1195,18 @@ export function createAparnaVoiceRoute(options: AparnaVoiceRouteOptions): Router
         const retryReply = buildEmptyTranscriptReply(detectedLang);
         let audioPayload: Record<string, unknown> = {};
         if (includeAudio) {
+          const retrySpeaker = resolveAparnaV4Speaker(detectedLang);
           const tts = await (options.synthesizeSpeech
-            ? options.synthesizeSpeech(retryReply, { lang: detectedLang, voiceId: 'aparna' })
-            : generateTtsAudio(retryReply, { lang: detectedLang, voiceId: 'aparna' })
+            ? options.synthesizeSpeech(retryReply, {
+                lang: detectedLang,
+                voiceId: retrySpeaker,
+                model: 'bulbul:v4-flash',
+              })
+            : generateTtsAudio(retryReply, {
+                lang: detectedLang,
+                voiceId: retrySpeaker,
+                model: 'bulbul:v4-flash',
+              })
           ).catch(() => null);
           if (tts && tts.audioBuffer.length > 0) {
             audioPayload = {
@@ -1304,10 +1316,19 @@ export function createAparnaVoiceRoute(options: AparnaVoiceRouteOptions): Router
       let audioPayload: Record<string, unknown> = {};
       if (includeAudio) {
         stage = 'tts';
-        logStage('tts_start', { replyLang });
+        const aparnaSpeaker = resolveAparnaV4Speaker(replyLang);
+        logStage('tts_start', { replyLang, speaker: aparnaSpeaker, model: 'bulbul:v4-flash' });
         const tts = await (options.synthesizeSpeech
-          ? options.synthesizeSpeech(finalReply, { lang: replyLang, voiceId: 'aparna' })
-          : generateTtsAudio(finalReply, { lang: replyLang, voiceId: 'aparna' }));
+          ? options.synthesizeSpeech(finalReply, {
+              lang: replyLang,
+              voiceId: aparnaSpeaker,
+              model: 'bulbul:v4-flash',
+            })
+          : generateTtsAudio(finalReply, {
+              lang: replyLang,
+              voiceId: aparnaSpeaker,
+              model: 'bulbul:v4-flash',
+            }));
         if (!tts || !tts.audioBuffer || tts.audioBuffer.length === 0) {
           throw Object.assign(new Error('TTS synthesized empty audio payload'), {
             statusCode: 502,
