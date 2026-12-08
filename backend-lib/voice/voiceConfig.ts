@@ -139,14 +139,22 @@ export function resolveRecommendedSpeaker(
     throw new Error(`Unsupported speaker identifier "${requestedSpeaker}" for Bulbul v4`);
   }
 
-  // Bulbul v3 / v2 Legacy flat female speaker names (never return male shubh/aditya for Aparna)
-  if (req && req !== 'aparna' && req !== 'default' && !MALE_SPEAKERS.has(req)) {
+  // Bulbul v3 / v2 Legacy flat female speaker names (verified against bulbul:v3 catalog)
+  // Valid v3 female voices: priya, ishita, kavitha, simran, kavya, neha, pooja, shreya, roopa, tanya, shruti, suhani, rupali, ritu
+  if (
+    req &&
+    req !== 'aparna' &&
+    req !== 'default' &&
+    req !== 'vidya' &&
+    req !== 'meera' &&
+    !MALE_SPEAKERS.has(req)
+  ) {
     return req;
   }
-  if (lang.startsWith('te')) return 'kavitha';
-  if (lang.startsWith('hi')) return 'vidya';
-  if (lang.startsWith('ta') || lang.startsWith('kn')) return 'pavithra';
-  return 'meera';
+  if (lang.startsWith('te')) return 'priya';
+  if (lang.startsWith('hi')) return 'priya';
+  if (lang.startsWith('ta') || lang.startsWith('kn')) return 'ishita';
+  return 'ishita';
 }
 
 /**
