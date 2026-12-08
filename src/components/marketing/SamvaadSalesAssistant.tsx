@@ -4,13 +4,13 @@ import {
   BrowserAudioInterface,
   ConversationAgent,
   InteractionType,
+  type InteractionConfig,
 } from 'sarvam-conv-ai-sdk/browser';
 import {
   CheckCircle2,
   Globe,
   Loader2,
   Mic,
-  MicOff,
   PhoneOff,
   Send,
   Sparkles,
@@ -29,12 +29,14 @@ import {
   evaluateWebsiteConsent,
   getSamvaadCopy,
   getStepPrompt,
+  mapLanguageToSarvamName,
   normalizeIndianMobile,
   SAMVAAD_LANGUAGES,
   type SamvaadDraft,
   type SamvaadLanguage,
   type SamvaadStep,
 } from './samvaadLeadFlow';
+import { runWithSarvamProxyFetch } from './sarvamProxyFetch';
 
 export const SARVAM_WEB_AGENT_CONFIG = {
   org_id: '01a08039-1e39-7463-9122-ce4e92095a08',
@@ -42,6 +44,15 @@ export const SARVAM_WEB_AGENT_CONFIG = {
   app_id: 'BhojanOS-Sa-192e1674-7679',
   version: 1,
 } as const;
+
+export type VoiceConnectionStatus =
+  | 'IDLE'
+  | 'CONNECTING'
+  | 'CONNECTED'
+  | 'LISTENING'
+  | 'SPEAKING'
+  | 'ERROR'
+  | 'STOPPED';
 
 interface ChatMessage {
   id: string;
@@ -62,32 +73,50 @@ function getOrCreateAnonymousSessionId(): string {
   }
 }
 
-function formatAgentStateLabel(state: AgentState): string {
+function mapSdkStateToStatus(state: AgentState): VoiceConnectionStatus {
   switch (state) {
     case AgentState.CONNECTING:
-      return 'Connecting to Sarvam Voice Agent…';
+      return 'CONNECTING';
     case AgentState.CONNECTED:
-      return 'Connected — Ready';
+      return 'CONNECTED';
     case AgentState.LISTENING:
-      return 'Listening…';
+      return 'LISTENING';
     case AgentState.SPEAKING:
-      return 'BhojanOS AI is speaking…';
+      return 'SPEAKING';
     case AgentState.ERROR:
-      return 'Voice connection error';
+      return 'ERROR';
     default:
-      return 'Voice session idle';
+      return 'IDLE';
+  }
+}
+
+function formatStatusLabel(status: VoiceConnectionStatus): string {
+  switch (status) {
+    case 'CONNECTING':
+      return 'Connecting voice session…';
+    case 'CONNECTED':
+      return 'Connected — Ready';
+    case 'LISTENING':
+      return 'Listening…';
+    case 'SPEAKING':
+      return 'BhojanOS AI is speaking…';
+    case 'ERROR':
+      return 'Could not start voice session';
+    case 'STOPPED':
+      return 'Voice session ended';
+    default:
+      return 'Ready when you are';
   }
 }
 
 export function SamvaadSalesAssistant() {
   const [open, setOpen] = useState(false);
-  const [agentState, setAgentState] = useState<AgentState>(AgentState.IDLE);
+  const [voiceStatus, setVoiceStatus] = useState<VoiceConnectionStatus>('IDLE');
   const [muted, setMuted] = useState(false);
   const [sarvamInteractionId, setSarvamInteractionId] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [liveTranscripts, setLiveTranscripts] = useState<ChatMessage[]>([]);
 
-  // Fallback / structured text lead-capture state
   const [step, setStep] = useState<SamvaadStep>('language');
   const [draft, setDraft] = useState<SamvaadDraft>(() => createInitialSamvaadDraft('en'));
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
@@ -102,6 +131,7 @@ export function SamvaadSalesAssistant() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const agentRef = useRef<ConversationAgent | null>(null);
+  const startingRef = useRef(false);
   const startedRef = useRef(false);
   const visitTrackedRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -126,6 +156,7 @@ export function SamvaadSalesAssistant() {
     return () => {
       const active = agentRef.current;
       agentRef.current = null;
+      startingRef.current = false;
       if (active) {
         void active.stop().catch(() => {});
       }
@@ -149,6 +180,7 @@ export function SamvaadSalesAssistant() {
   };
 
   const stopVoiceSession = async () => {
+    startingRef.current = false;
     const active = agentRef.current;
     agentRef.current = null;
     if (active) {
@@ -163,23 +195,27 @@ export function SamvaadSalesAssistant() {
       }
     }
     setMuted(false);
-    setAgentState(AgentState.IDLE);
+    setVoiceStatus('STOPPED');
   };
 
   const startVoiceSession = async () => {
-    if (agentRef.current) return;
+    if (agentRef.current || startingRef.current) return;
+    startingRef.current = true;
     setVoiceError(null);
-    setAgentState(AgentState.CONNECTING);
+    setVoiceStatus('CONNECTING');
+
     if (!startedRef.current) {
       startedRef.current = true;
       void trackLeadFunnelEvent('conversation_start');
     }
 
+    const proxyBaseUrl = getSarvamAppRuntimeProxyBaseUrl();
+
     try {
       const audioInterface = new BrowserAudioInterface();
       const agent = new ConversationAgent({
         apiKey: '',
-        baseUrl: getSarvamAppRuntimeProxyBaseUrl(),
+        baseUrl: proxyBaseUrl,
         platform: 'browser',
         config: {
           org_id: SARVAM_WEB_AGENT_CONFIG.org_id,
@@ -191,10 +227,13 @@ export function SamvaadSalesAssistant() {
           user_identifier_type: 'custom',
           input_sample_rate: 16000,
           output_sample_rate: 16000,
+          initial_language_name: mapLanguageToSarvamName(
+            draft.language,
+          ) as InteractionConfig['initial_language_name'],
         },
         audioInterface,
         stateCallback: (nextState) => {
-          setAgentState(nextState);
+          setVoiceStatus(mapSdkStateToStatus(nextState));
           const id = agent.getInteractionId();
           if (id) {
             setSarvamInteractionId(id);
@@ -220,22 +259,32 @@ export function SamvaadSalesAssistant() {
           if (id) {
             setSarvamInteractionId(id);
           }
-          setAgentState(AgentState.IDLE);
           agentRef.current = null;
+          startingRef.current = false;
+          setMuted(false);
+          setVoiceStatus('STOPPED');
           void trackLeadFunnelEvent('conversation_complete');
         },
       });
 
       agentRef.current = agent;
-      await agent.start();
+      await runWithSarvamProxyFetch(proxyBaseUrl, () => agent.start());
       const id = agent.getInteractionId();
       if (id) {
         setSarvamInteractionId(id);
         setDraft((d) => ({ ...d, interactionId: id, channel: 'web_voice' }));
       }
     } catch (err: any) {
+      const active = agentRef.current;
       agentRef.current = null;
-      setAgentState(AgentState.ERROR);
+      if (active) {
+        try {
+          await active.stop();
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+      setVoiceStatus('ERROR');
       const rawMsg = String(err?.message || err?.name || '');
       if (
         rawMsg.toLowerCase().includes('permission') ||
@@ -243,25 +292,32 @@ export function SamvaadSalesAssistant() {
         rawMsg.toLowerCase().includes('denied')
       ) {
         setVoiceError(
-          'Microphone permission was denied. Allow mic access to talk by voice, or type your details below.',
+          'Microphone access was blocked. Allow mic access to talk by voice, or continue via text below.',
         );
       } else {
         setVoiceError(
-          rawMsg || 'Unable to connect to Sarvam Voice Agent. You can continue via text below.',
+          rawMsg || 'Unable to connect voice right now. Please retry or continue via text below.',
         );
       }
+    } finally {
+      startingRef.current = false;
     }
   };
 
+  // Opening the widget shows the welcome UI in IDLE without auto-starting voice or mic
   const handleOpen = () => {
     setOpen(true);
+    setVoiceStatus((prev) => (prev === 'STOPPED' ? 'IDLE' : prev));
     void trackLeadFunnelEvent('widget_open');
-    void startVoiceSession();
   };
 
   const handleClose = () => {
     setOpen(false);
-    void stopVoiceSession();
+    if (agentRef.current) {
+      void stopVoiceSession();
+    } else {
+      setVoiceStatus('IDLE');
+    }
   };
 
   const handleToggleMute = () => {
@@ -281,6 +337,7 @@ export function SamvaadSalesAssistant() {
     const fresh = createInitialSamvaadDraft(draft.language);
     setDraft(fresh);
     setStep('language');
+    setVoiceStatus('IDLE');
     setInputValue('');
     setErrorMessage(null);
     setVoiceError(null);
@@ -299,6 +356,16 @@ export function SamvaadSalesAssistant() {
   const handleLanguageChange = (lang: SamvaadLanguage) => {
     const nextDraft: SamvaadDraft = { ...draft, language: lang };
     setDraft(nextDraft);
+    if (step === 'language' && voiceStatus === 'IDLE') {
+      setMessages([
+        {
+          id: `init-${lang}-${Date.now()}`,
+          sender: 'assistant',
+          text: getSamvaadCopy(lang).greeting,
+        },
+      ]);
+      return;
+    }
     if (step === 'language') {
       if (!startedRef.current) {
         startedRef.current = true;
@@ -356,7 +423,11 @@ export function SamvaadSalesAssistant() {
           l.native === value,
       );
       if (maybeLang) {
-        handleLanguageChange(maybeLang.code);
+        const nextDraft: SamvaadDraft = { ...draft, language: maybeLang.code };
+        setDraft(nextDraft);
+        setStep('business_type');
+        appendMessage('user', maybeLang.native);
+        appendMessage('assistant', getStepPrompt('business_type', nextDraft).body);
         return;
       }
       const nextDraft = { ...draft, businessType: value };
@@ -475,11 +546,8 @@ export function SamvaadSalesAssistant() {
     await advanceFlow(text);
   };
 
-  const isVoiceActive =
-    agentState === AgentState.CONNECTING ||
-    agentState === AgentState.CONNECTED ||
-    agentState === AgentState.LISTENING ||
-    agentState === AgentState.SPEAKING;
+  const isLiveConnected =
+    voiceStatus === 'CONNECTED' || voiceStatus === 'LISTENING' || voiceStatus === 'SPEAKING';
 
   return (
     <>
@@ -499,7 +567,7 @@ export function SamvaadSalesAssistant() {
               {copy.widgetTitle}
             </span>
             <span className="hidden text-[10px] font-semibold text-black/80 sm:block">
-              Sarvam Voice AI · Sales
+              AI Sales & Onboarding
             </span>
           </span>
         </button>
@@ -508,12 +576,13 @@ export function SamvaadSalesAssistant() {
       {open && (
         <aside
           data-testid="samvaad-drawer"
+          data-voice-status={voiceStatus}
           aria-label="Talk to BhojanOS assistant"
-          className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] z-[95] flex w-[calc(100vw-2rem)] max-w-[400px] flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#111113] text-white shadow-2xl"
+          className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] z-[95] flex w-[calc(100vw-2rem)] max-w-[400px] flex-col overflow-hidden rounded-3xl border border-amber-500/20 bg-[#0B0B0D] text-white shadow-2xl"
           style={{ maxHeight: 'min(84vh, 640px)' }}
         >
           {/* Header */}
-          <div className="flex items-start justify-between gap-3 border-b border-white/10 bg-[#18181b] px-4 py-3.5">
+          <div className="flex items-start justify-between gap-3 border-b border-white/10 bg-[#141417] px-4 py-3.5">
             <div>
               <div className="flex items-center gap-2">
                 <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-amber-500/20 text-amber-400">
@@ -535,74 +604,9 @@ export function SamvaadSalesAssistant() {
             </button>
           </div>
 
-          {/* Sarvam Live Voice Control Bar */}
-          <div className="border-b border-white/10 bg-[#141418] px-4 py-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                {agentState === AgentState.SPEAKING ? (
-                  <Volume2 size={14} className="shrink-0 text-emerald-400 animate-pulse" />
-                ) : agentState === AgentState.LISTENING ? (
-                  <Mic size={14} className="shrink-0 text-amber-400 animate-pulse" />
-                ) : agentState === AgentState.CONNECTING ? (
-                  <Loader2 size={14} className="shrink-0 text-sky-400 animate-spin" />
-                ) : (
-                  <MicOff size={14} className="shrink-0 text-zinc-400" />
-                )}
-                <div className="truncate text-[11px] font-semibold text-zinc-200">
-                  {formatAgentStateLabel(agentState)}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                {isVoiceActive ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={handleToggleMute}
-                      aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
-                      className={`rounded-lg px-2 py-1 text-[10px] font-bold border ${
-                        muted
-                          ? 'border-amber-500/40 bg-amber-500/20 text-amber-300'
-                          : 'border-white/10 bg-white/5 text-zinc-200 hover:bg-white/10'
-                      }`}
-                    >
-                      {muted ? 'Unmute' : 'Mute'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void stopVoiceSession()}
-                      aria-label="End voice call"
-                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/20 px-2 py-1 text-[10px] font-bold text-rose-200 hover:bg-rose-500/30"
-                    >
-                      <PhoneOff size={11} /> Stop
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void startVoiceSession()}
-                    className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[10px] font-black text-black hover:bg-amber-400"
-                  >
-                    <Mic size={11} /> Start Voice
-                  </button>
-                )}
-              </div>
-            </div>
-            {sarvamInteractionId && (
-              <div className="mt-1 text-[10px] font-mono text-zinc-500 truncate">
-                Session: {sarvamInteractionId}
-              </div>
-            )}
-            {voiceError && (
-              <div className="mt-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
-                {voiceError}
-              </div>
-            )}
-          </div>
-
           {/* Language Switcher */}
-          <div className="flex items-center gap-1.5 overflow-x-auto border-b border-white/10 bg-[#141416] px-3 py-2">
-            <Globe size={12} className="shrink-0 text-zinc-400" />
+          <div className="flex items-center gap-1.5 overflow-x-auto border-b border-white/10 bg-[#111114] px-3 py-2">
+            <Globe size={12} className="shrink-0 text-amber-400" />
             {SAMVAAD_LANGUAGES.map((lang) => (
               <button
                 key={lang.code}
@@ -619,7 +623,85 @@ export function SamvaadSalesAssistant() {
             ))}
           </div>
 
-          {/* Live Voice Transcripts + Structured Text Messages */}
+          {/* Explicit User-Initiated Voice Bar */}
+          <div className="border-b border-white/10 bg-[#131317] px-4 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {voiceStatus === 'SPEAKING' ? (
+                  <Volume2 size={14} className="shrink-0 text-emerald-400 animate-pulse" />
+                ) : voiceStatus === 'LISTENING' || voiceStatus === 'CONNECTED' ? (
+                  <Mic size={14} className="shrink-0 text-amber-400 animate-pulse" />
+                ) : voiceStatus === 'CONNECTING' ? (
+                  <Loader2 size={14} className="shrink-0 text-amber-400 animate-spin" />
+                ) : (
+                  <Sparkles size={14} className="shrink-0 text-amber-400" />
+                )}
+                <div className="truncate text-[11px] font-semibold text-zinc-200">
+                  {formatStatusLabel(voiceStatus)}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isLiveConnected ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleToggleMute}
+                      data-testid="samvaad-mute-btn"
+                      aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
+                      className={`rounded-lg px-2 py-1 text-[10px] font-bold border ${
+                        muted
+                          ? 'border-amber-500/40 bg-amber-500/20 text-amber-300'
+                          : 'border-white/10 bg-white/5 text-zinc-200 hover:bg-white/10'
+                      }`}
+                    >
+                      {muted ? 'Unmute' : 'Mute'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void stopVoiceSession()}
+                      data-testid="samvaad-stop-btn"
+                      aria-label="End voice call"
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/20 px-2 py-1 text-[10px] font-bold text-rose-200 hover:bg-rose-500/30"
+                    >
+                      <PhoneOff size={11} /> Stop
+                    </button>
+                  </>
+                ) : voiceStatus === 'CONNECTING' ? (
+                  <span className="text-[10px] font-bold text-amber-300">Connecting…</span>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="samvaad-start-voice"
+                    onClick={() => void startVoiceSession()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#D97706] to-[#F59E0B] px-3 py-1.5 text-[11px] font-black text-black shadow hover:brightness-105"
+                  >
+                    {voiceStatus === 'ERROR' ? (
+                      <>
+                        <Mic size={11} /> Retry Voice
+                      </>
+                    ) : (
+                      <>
+                        <Mic size={11} /> Start Voice
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+            {sarvamInteractionId && (
+              <div className="mt-1 text-[10px] font-mono text-zinc-500 truncate">
+                Session: {sarvamInteractionId}
+              </div>
+            )}
+            {voiceError && (
+              <div className="mt-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
+                {voiceError}
+              </div>
+            )}
+          </div>
+
+          {/* Welcome Greeting, Live Voice Transcripts & Text Chat */}
           <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto px-4 py-3 text-sm">
             {liveTranscripts.length > 0 && (
               <div className="space-y-2 rounded-2xl border border-amber-500/20 bg-amber-500/5 p-2.5">
@@ -651,10 +733,10 @@ export function SamvaadSalesAssistant() {
                 className={`flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 <div
-                  className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                  className={`max-w-[88%] whitespace-pre-line rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
                     msg.sender === 'user'
                       ? 'bg-amber-500 font-semibold text-black'
-                      : 'border border-white/10 bg-[#1c1c20] text-zinc-100'
+                      : 'border border-white/10 bg-[#18181c] text-zinc-100'
                   }`}
                 >
                   {msg.text}
@@ -702,7 +784,7 @@ export function SamvaadSalesAssistant() {
           </div>
 
           {/* Footer Input */}
-          <div className="border-t border-white/10 bg-[#18181b] p-3">
+          <div className="border-t border-white/10 bg-[#141417] p-3">
             {step === 'submitted' || step === 'declined_end' ? (
               <button
                 type="button"

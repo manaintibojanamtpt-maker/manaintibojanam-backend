@@ -14,6 +14,7 @@ import {
   verifySarvamWebhookSignature,
 } from '../sarvamVoiceAgentRoutes.js';
 import { buildProvisioningPreview, parseProvisioningArgs } from '../../../scripts/provision-sarvam-voice-agent.js';
+import { createCorsMiddleware } from '../../shared/corsPolicy.js';
 import { shouldBypassTenantValidation } from '../../shared/tenantBypassPolicy.js';
 
 function createMockDb() {
@@ -65,6 +66,7 @@ async function startServer(options?: {
 }) {
   const { store, db } = createMockDb();
   const app = express();
+  app.use(createCorsMiddleware());
   app.use(
     express.json({
       verify: (req: any, _res, buf) => {
@@ -495,5 +497,54 @@ describe('Sarvam Voice Agents Integration (Proxy, Inbound, Outbound, Signed Webh
     assert.match(bundle, /\/api\/public\/sarvam\/voice-agent-webhook/);
     assert.match(bundle, /\/api\/public\/sarvam\/app-runtime\//);
     assert.match(bundle, /\/api\/platform\/leads\/:leadId\/outbound-call/);
+  });
+
+  it('handles CORS preflight for www.bhojanos.com and bhojanos.com without permitting x-api-key and rejects disallowed origins', async () => {
+    let seenUpstreamKey = '';
+    const mockFetch: typeof fetch = async (_input, init) => {
+      seenUpstreamKey = String((init?.headers as Record<string, string>)?.['X-API-Key'] || '');
+      return new Response(
+        JSON.stringify({ signed_url: 'wss://apps.sarvam.ai/ws?sig=cors', reference_id: 'ref_cors' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const { baseUrl, close } = await startServer({ fetchFn: mockFetch });
+    const proxyPath = `/api/public/sarvam/app-runtime/orgs/${DEFAULT_SARVAM_VOICE_CONFIG.orgId}/workspaces/${DEFAULT_SARVAM_VOICE_CONFIG.workspaceId}/apps/${DEFAULT_SARVAM_VOICE_CONFIG.agentId}/url?interaction_type=call&version=1`;
+    try {
+      for (const origin of ['https://www.bhojanos.com', 'https://bhojanos.com']) {
+        const optRes = await fetch(`${baseUrl}${proxyPath}`, {
+          method: 'OPTIONS',
+          headers: {
+            Origin: origin,
+            'Access-Control-Request-Method': 'GET',
+          },
+        });
+        assert.equal(optRes.status, 204);
+        assert.equal(optRes.headers.get('access-control-allow-origin'), origin);
+        assert.match(optRes.headers.get('vary') || '', /Origin/i);
+        const allowedHeaders = (optRes.headers.get('access-control-allow-headers') || '').toLowerCase();
+        assert.equal(allowedHeaders.includes('x-api-key'), false);
+
+        const getRes = await fetch(`${baseUrl}${proxyPath}`, {
+          method: 'GET',
+          headers: { Origin: origin },
+        });
+        assert.equal(getRes.status, 200);
+        assert.equal(getRes.headers.get('access-control-allow-origin'), origin);
+        assert.equal(seenUpstreamKey, 'srv_test_secret_key_xyz');
+      }
+
+      const evilRes = await fetch(`${baseUrl}${proxyPath}`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://evil.example.com',
+          'Access-Control-Request-Method': 'GET',
+        },
+      });
+      assert.equal(evilRes.headers.get('access-control-allow-origin'), null);
+    } finally {
+      close();
+    }
   });
 });
