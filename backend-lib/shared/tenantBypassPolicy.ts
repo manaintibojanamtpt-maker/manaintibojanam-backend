@@ -26,6 +26,15 @@ export function shouldBypassTenantValidation(path: string, method = 'GET'): bool
     (isSafeRead && path === '/api/voice/livekit/health') ||
     (normalizedMethod === 'POST' && path === '/api/voice/livekit/token');
 
+  const isPublicBhojanosLeadRoute =
+    (normalizedMethod === 'POST' &&
+      (path === '/api/public/leads/bhojanos' ||
+        path === '/api/public/leads/samvaad-webhook' ||
+        path === '/api/public/samvaad/complete' ||
+        path === '/api/public/analytics/lead-funnel' ||
+        path === '/api/public/sarvam/voice-agent-webhook')) ||
+    (isSafeRead && path.startsWith('/api/public/sarvam/app-runtime/'));
+
   return (
     path.startsWith('/api/health') ||
     path.startsWith('/api/server-time') ||
@@ -44,6 +53,7 @@ export function shouldBypassTenantValidation(path: string, method = 'GET'): bool
     isMarketplaceCatalogRead ||
     isMarketplaceCustomerRoute ||
     isLiveKitRoute ||
+    isPublicBhojanosLeadRoute ||
     path.startsWith('/api/ai/')
   );
 }

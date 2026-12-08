@@ -67,6 +67,8 @@ import {
 } from "./backend-lib/guestOrderToken";
 import { registerLocationRoutes } from "./backend-lib/location/registerLocationRoutes.js";
 import { registerMarketplaceRoutes } from "./backend-lib/marketplace/marketplaceRoutes";
+import { registerBhojanosLeadRoutes } from "./backend-lib/marketplace/bhojanosLeadRoutes.js";
+import { registerSarvamVoiceAgentRoutes } from "./backend-lib/marketplace/sarvamVoiceAgentRoutes.js";
 import { registerMarketplaceReferralRoutes } from "./backend-lib/marketplace/marketplaceReferralRoutes.js";
 import { registerOwnerStorefrontRoutes } from "./backend-lib/marketplace/ownerStorefrontRoutes";
 import { registerOwnerStorefrontMediaRoutes } from "./backend-lib/marketplace/ownerStorefrontMediaRoutes";
@@ -3602,6 +3604,24 @@ registerMarketplaceRoutes(app, db, {
   notifyCustomer,
 });
 registerMarketplaceReferralRoutes(app, db, FieldValue, verifyFirebaseToken);
+registerBhojanosLeadRoutes(app, db, {
+  fieldValue: FieldValue,
+  requireSuperadmin,
+  log: (level, message, meta) => {
+    if (level === "info") logger.info({ message, ...meta });
+    else if (level === "warn") logger.warn({ message, ...meta });
+    else logger.error({ message, ...meta });
+  },
+});
+registerSarvamVoiceAgentRoutes(app, db, {
+  fieldValue: FieldValue,
+  requireSuperadmin,
+  log: (level, message, meta) => {
+    if (level === "info") logger.info({ message, ...meta });
+    else if (level === "warn") logger.warn({ message, ...meta });
+    else logger.error({ message, ...meta });
+  },
+});
 registerOwnerStorefrontRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, FieldValue);
 registerOwnerCouponsRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, FieldValue);
 registerOwnerOrdersRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, {
