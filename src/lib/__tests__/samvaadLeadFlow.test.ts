@@ -9,9 +9,14 @@ import {
   evaluateWebsiteConsent,
   getSamvaadCopy,
   getStepPrompt,
+  mapLanguageToSarvamName,
   normalizeIndianMobile,
   SAMVAAD_LANGUAGES,
 } from '../../components/marketing/samvaadLeadFlow.js';
+import {
+  runWithSarvamProxyFetch,
+  stripSarvamApiKeyHeader,
+} from '../../components/marketing/sarvamProxyFetch.js';
 
 describe('Samvaad Website Lead Conversion Flow', () => {
   it('supports English, Telugu, Hindi, and Marathi prompts across the journey', () => {
@@ -118,5 +123,42 @@ describe('Samvaad Website Lead Conversion Flow', () => {
     assert.match(leadsPanel, /CONVERTED/);
     assert.match(leadsPanel, /Confirm & Call Now/);
     assert.match(leadsPanel, /Outbound Attempt ID/);
+  });
+
+  it('strips x-api-key header on Sarvam runtime proxy fetch and maps languages cleanly', async () => {
+    assert.equal(mapLanguageToSarvamName('en'), 'English');
+    assert.equal(mapLanguageToSarvamName('te'), 'Telugu');
+    assert.equal(mapLanguageToSarvamName('hi'), 'Hindi');
+    assert.equal(mapLanguageToSarvamName('mr'), 'Marathi');
+
+    const cleanedObj = stripSarvamApiKeyHeader({
+      'X-API-Key': '',
+      'Content-Type': 'application/json',
+    }) as Record<string, string>;
+    assert.equal('X-API-Key' in cleanedObj, false);
+    assert.equal(cleanedObj['Content-Type'], 'application/json');
+
+    const originalFetch = globalThis.fetch;
+    let capturedHeaders: Record<string, string> = {};
+    globalThis.fetch = (async (_input: any, init?: RequestInit) => {
+      capturedHeaders = (init?.headers as Record<string, string>) || {};
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      await runWithSarvamProxyFetch(
+        'https://manaintibojanam-backend.onrender.com/api/public/sarvam/app-runtime/',
+        async () => {
+          await fetch(
+            'https://manaintibojanam-backend.onrender.com/api/public/sarvam/app-runtime/orgs/1/workspaces/2/apps/3/url',
+            { headers: { 'X-API-Key': 'should-be-stripped', Accept: 'application/json' } },
+          );
+        },
+      );
+      assert.equal('X-API-Key' in capturedHeaders, false);
+      assert.equal(capturedHeaders.Accept, 'application/json');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

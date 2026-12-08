@@ -46,6 +46,21 @@ export const SAMVAAD_LANGUAGES: { code: SamvaadLanguage; label: string; native: 
   { code: 'mr', label: 'Marathi', native: 'मराठी' },
 ];
 
+export function mapLanguageToSarvamName(
+  lang: SamvaadLanguage,
+): 'English' | 'Telugu' | 'Hindi' | 'Marathi' {
+  switch (lang) {
+    case 'te':
+      return 'Telugu';
+    case 'hi':
+      return 'Hindi';
+    case 'mr':
+      return 'Marathi';
+    default:
+      return 'English';
+  }
+}
+
 const COPY: Record<
   SamvaadLanguage,
   {
@@ -73,7 +88,7 @@ const COPY: Record<
     widgetTitle: 'Talk to BhojanOS',
     widgetSubtitle: 'Discover how AI can simplify your restaurant operations.',
     greeting:
-      'Namaste! Welcome to BhojanOS. We help restaurants and cloud kitchens simplify their daily operations using an AI-powered restaurant management platform. Are you currently running a restaurant, cloud kitchen or catering business?',
+      "Namaste! Welcome to BhojanOS!\nI'm your AI assistant. BhojanOS is the AI-powered operating system for restaurants and cloud kitchens.\nI can help you explore menu management, orders, billing, sales insights and customer engagement.\nAre you running a restaurant, cloud kitchen or catering business?",
     askBusinessType: 'What type of food business do you run?',
     askCity: 'Which city are you operating in?',
     askOutlets: 'How many outlets or kitchen locations do you manage?',
