@@ -1549,7 +1549,13 @@ app.post(
 
 registerOwnerStorefrontMediaRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, FieldValue);
 
-app.use(bodyParser.json());
+app.use(
+  bodyParser.json({
+    verify: (req: any, _res, buf) => {
+      req.rawBody = buf;
+    },
+  }),
+);
 
 // Correlation ID Middleware
 app.use(async (req: any, res, next) => {
