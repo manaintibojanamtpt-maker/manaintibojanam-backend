@@ -143,6 +143,7 @@ import { createServer } from "http";
 import { createVoiceTtsRoute } from "./backend-lib/api/routes/voiceTtsRoute.js";
 import { createVoiceSttRoute } from "./backend-lib/voice/voiceSttRoute.js";
 import { createAparnaVoiceRoute } from "./backend-lib/voice/aparnaVoiceRoute.js";
+import { createJsonRawBodyMiddleware } from "./backend-lib/shared/jsonRawBodyMiddleware.js";
 import { shouldBypassTenantValidation } from "./backend-lib/shared/tenantBypassPolicy.js";
 import { registerBhojanOsVoiceRoutes } from "./backend-lib/voice/bhojanOsVoiceRoutes.js";
 import { setupVoiceGatewayWebSocket } from "./backend-lib/voice/voiceGatewayWs.js";
@@ -1528,13 +1529,7 @@ registerOwnerStorefrontMediaRoutes(app, db, verifyFirebaseToken, assertOwnerTena
 // Voice routes accept up to 15 MB JSON payloads for base64 WAV audio clips (10 MB decoded cap).
 app.use('/api/voice', bodyParser.json({ limit: '15mb' }));
 
-app.use(
-  bodyParser.json({
-    verify: (req: any, _res, buf) => {
-      req.rawBody = buf;
-    },
-  }),
-);
+app.use(createJsonRawBodyMiddleware());
 
 // Correlation ID Middleware
 app.use(async (req: any, res, next) => {
