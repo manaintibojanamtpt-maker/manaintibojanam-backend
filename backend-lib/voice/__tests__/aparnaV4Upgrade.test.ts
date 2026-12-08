@@ -193,6 +193,24 @@ describe('Aparna Sarvam Saaras v4 & Bulbul v4-flash Upgrade', () => {
       assert.equal(data.ttsModel, 'bulbul:v4-flash');
       assert.equal(data.speaker, 'kavitha_te_conversation');
       assert.ok(typeof data.audioBase64 === 'string' && data.audioBase64.length > 0);
+
+      // Marathi turn preserves mr-IN and selects ishita_mr_conversational
+      const mrRes = await fetch(`http://127.0.0.1:${port}/api/voice/aparna/turn`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ok',
+        },
+        body: JSON.stringify({
+          transcript: 'नमस्कार अपर्णा',
+          preferredLanguage: 'mr-IN',
+        }),
+      });
+      assert.equal(mrRes.status, 200);
+      const mrData = await mrRes.json();
+      assert.equal(mrData.language, 'mr-IN');
+      assert.equal(mrData.ttsModel, 'bulbul:v4-flash');
+      assert.equal(mrData.speaker, 'ishita_mr_conversational');
     } finally {
       server.close();
     }

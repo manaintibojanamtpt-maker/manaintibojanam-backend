@@ -90,10 +90,11 @@ export function sanitizeTechnicalIds(text: string): string {
 }
 
 /** Detect language of utterance */
-export function detectLanguage(text: string, preferred?: string): 'te-IN' | 'hi-IN' | 'en-IN' {
+export function detectLanguage(text: string, preferred?: string): 'te-IN' | 'hi-IN' | 'mr-IN' | 'en-IN' {
   if (preferred) {
     const norm = preferred.toLowerCase();
     if (norm.startsWith('te')) return 'te-IN';
+    if (norm.startsWith('mr')) return 'mr-IN';
     if (norm.startsWith('hi')) return 'hi-IN';
     if (norm.startsWith('ta') || norm.startsWith('kn')) return 'te-IN';
     if (norm.startsWith('en')) return 'en-IN';
