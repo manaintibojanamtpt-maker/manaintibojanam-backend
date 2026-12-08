@@ -17,6 +17,7 @@ import {
   runWithSarvamProxyFetch,
   stripSarvamApiKeyHeader,
 } from '../../components/marketing/sarvamProxyFetch.js';
+import { extractApiErrorMessage } from '../apiErrorFormatting.js';
 
 describe('Samvaad Website Lead Conversion Flow', () => {
   it('supports English, Telugu, Hindi, and Marathi prompts across the journey', () => {
@@ -160,5 +161,28 @@ describe('Samvaad Website Lead Conversion Flow', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('normalizes structured Sarvam 422 provider errors without [object Object] and leaks no outbound token in src', () => {
+    const formatted = extractApiErrorMessage({
+      error: {
+        message: '(422) Invalid Parameter',
+        code: 'INVALID_PARAMETER',
+        data: { details: 'webhook_config.url: Field required' },
+      },
+      details: 'webhook_config.url: Field required',
+    });
+    assert.equal(formatted.message, '(422) Invalid Parameter: webhook_config.url: Field required');
+    assert.equal(formatted.message.includes('[object Object]'), false);
+    assert.equal(formatted.code, 'INVALID_PARAMETER');
+
+    const root = path.resolve(process.cwd());
+    const apiTs = fs.readFileSync(path.join(root, 'src/services/api.ts'), 'utf8');
+    const panelTs = fs.readFileSync(
+      path.join(root, 'src/components/admin/SuperAdminLeadsPanel.tsx'),
+      'utf8',
+    );
+    assert.doesNotMatch(apiTs, /SARVAM_VOICE_OUTBOUND_WEBHOOK_TOKEN|SARVAM_VOICE_AGENTS_API_KEY/);
+    assert.doesNotMatch(panelTs, /SARVAM_VOICE_OUTBOUND_WEBHOOK_TOKEN|SARVAM_VOICE_AGENTS_API_KEY/);
   });
 });

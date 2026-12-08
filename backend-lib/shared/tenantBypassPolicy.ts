@@ -32,7 +32,8 @@ export function shouldBypassTenantValidation(path: string, method = 'GET'): bool
         path === '/api/public/leads/samvaad-webhook' ||
         path === '/api/public/samvaad/complete' ||
         path === '/api/public/analytics/lead-funnel' ||
-        path === '/api/public/sarvam/voice-agent-webhook')) ||
+        path === '/api/public/sarvam/voice-agent-webhook' ||
+        path.startsWith('/api/public/sarvam/voice-agent-outbound-webhook/'))) ||
     (isSafeRead && path.startsWith('/api/public/sarvam/app-runtime/'));
 
   return (

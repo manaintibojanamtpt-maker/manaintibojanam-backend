@@ -31,6 +31,8 @@ export interface SarvamVoiceAgentConfig {
   apiKey: string;
   webhookSigningSecret: string;
   webhookId: string;
+  outboundWebhookToken?: string;
+  outboundWebhookBaseUrl?: string;
 }
 
 export function getSarvamVoiceAgentConfig(
@@ -50,6 +52,14 @@ export function getSarvamVoiceAgentConfig(
     apiKey: (env.SARVAM_VOICE_AGENTS_API_KEY || '').trim(),
     webhookSigningSecret: (env.SARVAM_VOICE_WEBHOOK_SIGNING_SECRET || '').trim(),
     webhookId: (env.SARVAM_VOICE_WEBHOOK_ID || '').trim(),
+    outboundWebhookToken: (env.SARVAM_VOICE_OUTBOUND_WEBHOOK_TOKEN || '').trim(),
+    outboundWebhookBaseUrl: (
+      env.SARVAM_OUTBOUND_WEBHOOK_BASE_URL ||
+      env.BACKEND_PUBLIC_URL ||
+      'https://manaintibojanam-backend.onrender.com'
+    )
+      .trim()
+      .replace(/\/+$/, ''),
   };
 }
 
@@ -111,20 +121,86 @@ export function buildSarvamWebhookRegistrationRequest(
   };
 }
 
+export function extractSarvamProviderError(
+  parsed: Record<string, unknown>,
+  fallbackMessage = 'Sarvam outbound call failed.',
+): { message: string; details?: string; code?: string } {
+  const errObj =
+    parsed.error && typeof parsed.error === 'object'
+      ? (parsed.error as Record<string, unknown>)
+      : null;
+  const errData =
+    errObj?.data && typeof errObj.data === 'object'
+      ? (errObj.data as Record<string, unknown>)
+      : null;
+
+  const baseMsg =
+    (typeof parsed.error === 'string' && parsed.error.trim()) ||
+    (typeof errObj?.message === 'string' && errObj.message.trim()) ||
+    (typeof parsed.message === 'string' && parsed.message.trim()) ||
+    fallbackMessage;
+
+  const rawDetails =
+    (typeof errData?.details === 'string' && errData.details.trim()) ||
+    (typeof parsed.details === 'string' && parsed.details.trim()) ||
+    (typeof parsed.detail === 'string' && parsed.detail.trim()) ||
+    undefined;
+
+  const code =
+    (typeof errObj?.code === 'string' && errObj.code.trim()) ||
+    (typeof parsed.code === 'string' && parsed.code.trim()) ||
+    undefined;
+
+  const message =
+    rawDetails && !baseMsg.includes(rawDetails) ? `${baseMsg} (${rawDetails})` : baseMsg;
+
+  return { message, details: rawDetails, code };
+}
+
+export function normalizeOutboundCallStatus(rawStatus: unknown): string {
+  const s = typeof rawStatus === 'string' ? rawStatus.trim().toUpperCase() : '';
+  if (!s) return 'COMPLETED';
+  if (s === 'CONNECTED' || s === 'COMPLETED' || s === 'ANSWERED') return 'CONNECTED';
+  if (s === 'NO_ANSWER' || s === 'UNANSWERED') return 'NO_ANSWER';
+  if (s === 'BUSY') return 'BUSY';
+  if (s === 'FAILED' || s === 'ERROR') return 'FAILED';
+  if (s === 'CANCELLED' || s === 'CANCELED') return 'CANCELLED';
+  return s;
+}
+
+function safeEqualToken(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
 export function buildSarvamOutboundCallRequest(params: {
   config: Pick<
     SarvamVoiceAgentConfig,
-    'orgId' | 'workspaceId' | 'agentId' | 'agentVersion' | 'connectionId' | 'agentPhoneNumber' | 'webhookId'
+    | 'orgId'
+    | 'workspaceId'
+    | 'agentId'
+    | 'agentVersion'
+    | 'connectionId'
+    | 'agentPhoneNumber'
+    | 'outboundWebhookToken'
+    | 'outboundWebhookBaseUrl'
   >;
   userPhoneNumber: string;
-  webhookId?: string;
-  leadId?: string;
+  leadId: string;
 }) {
-  const { config, userPhoneNumber, webhookId, leadId } = params;
+  const { config, userPhoneNumber, leadId } = params;
   const endpoint = `${DEFAULT_SARVAM_VOICE_CONFIG.upstreamBaseUrl}/api/outbounds/v1/orgs/${config.orgId}/workspaces/${config.workspaceId}/outbounds`;
-  const resolvedWebhookId = (webhookId ?? config.webhookId ?? '').trim();
+  const token = (config.outboundWebhookToken || '').trim();
+  if (!token) {
+    throw new Error('SARVAM_VOICE_OUTBOUND_WEBHOOK_TOKEN is required to build outbound webhook_config.url.');
+  }
+  const baseUrl = (
+    config.outboundWebhookBaseUrl || 'https://manaintibojanam-backend.onrender.com'
+  ).replace(/\/+$/, '');
 
-  const body: Record<string, unknown> = {
+  const body = {
     app_config: {
       app_id: config.agentId,
       app_version: config.agentVersion,
@@ -136,18 +212,15 @@ export function buildSarvamOutboundCallRequest(params: {
     user_config: {
       user_phone_number: userPhoneNumber,
     },
-  };
-
-  if (resolvedWebhookId) {
-    body.webhook_config = {
-      webhook_id: resolvedWebhookId,
+    webhook_config: {
+      url: `${baseUrl}/api/public/sarvam/voice-agent-outbound-webhook/${encodeURIComponent(token)}`,
       metadata: {
         source: 'bhojanos',
         channel: 'outbound',
-        ...(leadId ? { leadId } : {}),
+        leadId,
       },
-    };
-  }
+    },
+  };
 
   return { endpoint, body };
 }
@@ -552,6 +625,144 @@ export function registerSarvamVoiceAgentRoutes(
     return res.status(result.status).json(result.body);
   });
 
+  // 2b. Dedicated Authenticated Instant Outbound Callback Receiver (webhook_config.url with high-entropy token)
+  const outboundWebhookLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error: 'Too many outbound webhook callbacks.' },
+  });
+
+  app.post(
+    '/api/public/sarvam/voice-agent-outbound-webhook/:token',
+    outboundWebhookLimiter,
+    async (req: Request, res: Response) => {
+      const cfg = getCfg();
+      const configuredToken = (cfg.outboundWebhookToken || '').trim();
+      if (!configuredToken) {
+        return res.status(503).json({
+          success: false,
+          error: 'Outbound webhook token is not configured on the server.',
+        });
+      }
+
+      const providedToken = String(req.params.token || '').trim();
+      if (!providedToken || !safeEqualToken(providedToken, configuredToken)) {
+        options.log?.('warn', 'Rejected unauthorized Sarvam outbound webhook callback');
+        return res.status(401).json({
+          success: false,
+          error: 'Unauthorized outbound webhook callback.',
+        });
+      }
+
+      const payload = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const attemptId =
+        typeof payload.attempt_id === 'string' && payload.attempt_id.trim()
+          ? payload.attempt_id.trim().slice(0, 128)
+          : null;
+      if (!attemptId) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid outbound callback payload: attempt_id is required.',
+        });
+      }
+
+      const webhookMeta =
+        ((payload.webhook_config as Record<string, unknown> | undefined)?.metadata as
+          | Record<string, unknown>
+          | undefined) ??
+        (payload.metadata as Record<string, unknown> | undefined) ??
+        {};
+      const leadId =
+        typeof webhookMeta.leadId === 'string' && webhookMeta.leadId.trim()
+          ? webhookMeta.leadId.trim().slice(0, 128)
+          : null;
+      if (!leadId) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid outbound callback payload: webhook_config.metadata.leadId is required.',
+        });
+      }
+
+      const leadRef = db.collection('salesPipeline').doc(leadId);
+      const leadSnap = await leadRef.get();
+      if (!leadSnap.exists) {
+        return res.status(404).json({
+          success: false,
+          error: 'Referenced lead not found.',
+          leadCreated: false,
+        });
+      }
+
+      const normalizedStatus = normalizeOutboundCallStatus(payload.status);
+      const duration = typeof payload.duration === 'number' ? payload.duration : null;
+      const interactionId =
+        typeof payload.interaction_id === 'string' && payload.interaction_id.trim()
+          ? payload.interaction_id.trim().slice(0, 128)
+          : null;
+      const failureReason =
+        typeof payload.failure_reason === 'string' && payload.failure_reason.trim()
+          ? payload.failure_reason.trim().slice(0, 500)
+          : null;
+      const transcript = payload.interaction_transcript ?? null;
+
+      const existing = (leadSnap.data() ?? {}) as Record<string, unknown>;
+      const history = Array.isArray(existing.callbackHistory)
+        ? [...(existing.callbackHistory as Record<string, unknown>[])]
+        : [];
+
+      const existingIdx = history.findIndex((item) => item?.attemptId === attemptId);
+      if (existingIdx >= 0 && history[existingIdx]?.status === normalizedStatus) {
+        return res.status(200).json({
+          success: true,
+          duplicate: true,
+          leadId,
+          attemptId,
+          callStatus: normalizedStatus,
+          leadCreated: false,
+        });
+      }
+
+      const entry = {
+        ...(existingIdx >= 0 ? history[existingIdx] : {}),
+        attemptId,
+        interactionId,
+        status: normalizedStatus,
+        duration,
+        failureReason,
+        recordedAt: new Date(nowFn()).toISOString(),
+      };
+      if (existingIdx >= 0) {
+        history[existingIdx] = entry;
+      } else {
+        history.push(entry);
+      }
+
+      await leadRef.update({
+        lastOutboundAttemptId: attemptId,
+        interactionId: interactionId ?? existing.interactionId ?? null,
+        callStatus: normalizedStatus,
+        callDuration: duration,
+        failureReason,
+        interactionTranscript: transcript ?? existing.interactionTranscript ?? null,
+        callbackHistory: history.slice(-20),
+        updatedAt: options.fieldValue.serverTimestamp(),
+      });
+
+      return res.status(200).json({
+        success: true,
+        updatedLeadId: leadId,
+        attemptId,
+        callStatus: normalizedStatus,
+        leadCreated: false,
+      });
+    },
+  );
+
   // 3. Super Admin On-Demand Outbound Callback
   if (options.requireSuperadmin) {
     app.post(
@@ -563,6 +774,12 @@ export function registerSarvamVoiceAgentRoutes(
           return res.status(503).json({
             success: false,
             error: 'Sarvam Voice Agents API key is not configured on the server.',
+          });
+        }
+        if (!(cfg.outboundWebhookToken || '').trim()) {
+          return res.status(503).json({
+            success: false,
+            error: 'SARVAM_VOICE_OUTBOUND_WEBHOOK_TOKEN is not configured on the server.',
           });
         }
 
@@ -648,9 +865,14 @@ export function registerSarvamVoiceAgentRoutes(
           }
 
           if (!upstreamRes.ok) {
+            const normalizedErr = extractSarvamProviderError(parsed);
             return res.status(upstreamRes.status).json({
               success: false,
-              error: (parsed.error as string) || (parsed.message as string) || 'Sarvam outbound call failed.',
+              error: normalizedErr.message,
+              statusCode: upstreamRes.status,
+              code: normalizedErr.code,
+              details: normalizedErr.details,
+              correlationId: (req as any).correlationId,
             });
           }
 

@@ -1080,6 +1080,9 @@ export const updateLeadStage = async (leadId: string, stage: string) => {
   return updateDoc(doc(getDb(), 'salesPipeline', leadId), { stage, updatedAt: serverTimestamp() });
 };
 
+import { extractApiErrorMessage } from '../lib/apiErrorFormatting';
+export { extractApiErrorMessage };
+
 async function platformSuperadminFetch(
   path: string,
   init?: RequestInit & { forceRefreshToken?: boolean },
@@ -1110,13 +1113,21 @@ async function platformSuperadminFetch(
   });
   const payload = await res.json().catch(() => ({}));
   if (!res.ok || payload.success === false) {
-    const err = new Error(payload.error || 'Platform request failed') as Error & {
+    const normalized = extractApiErrorMessage(payload, 'Platform request failed');
+    const err = new Error(normalized.message) as Error & {
       status?: number;
       code?: string;
+      details?: string;
+      correlationId?: string;
       retryable?: boolean;
     };
     err.status = res.status;
-    err.code = payload.code;
+    err.code = normalized.code;
+    err.details = normalized.details;
+    err.correlationId =
+      typeof payload.correlationId === 'string'
+        ? payload.correlationId
+        : res.headers.get('x-correlation-id') || undefined;
     err.retryable = payload.retryable;
     throw err;
   }

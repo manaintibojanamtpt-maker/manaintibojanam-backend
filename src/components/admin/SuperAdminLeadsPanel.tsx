@@ -15,7 +15,27 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { LeadFunnelCounts, SalesLeadStatus } from '../../services/api';
+import {
+  extractApiErrorMessage,
+  type LeadFunnelCounts,
+  type SalesLeadStatus,
+} from '../../services/api';
+
+function formatOutboundError(err: any): string {
+  if (!err) return 'Failed to initiate outbound callback.';
+  if (typeof err === 'string') return err;
+  const rawMsg = typeof err?.message === 'string' ? err.message : '';
+  if (rawMsg && rawMsg !== '[object Object]') {
+    const details =
+      typeof err?.details === 'string' && err.details && !rawMsg.includes(err.details)
+        ? `: ${err.details}`
+        : '';
+    const ref = err?.correlationId ? ` [Ref: ${err.correlationId}]` : '';
+    return `${rawMsg}${details}${ref}`;
+  }
+  const normalized = extractApiErrorMessage(err, 'Failed to initiate outbound callback.');
+  return normalized.message;
+}
 
 export interface SuperAdminLeadsPanelProps {
   leads: any[];
@@ -551,7 +571,7 @@ export const SuperAdminLeadsPanel: React.FC<SuperAdminLeadsPanelProps> = ({
                             );
                             setConfirmOutbound(false);
                           } catch (err: any) {
-                            setOutboundError(err?.message || 'Failed to initiate outbound callback.');
+                            setOutboundError(formatOutboundError(err));
                           } finally {
                             setCallingOutbound(false);
                           }

@@ -68,6 +68,7 @@ describe('Sarvam Signed Webhook E2E (Production Raw-Body Middleware + Firestore 
         apiKey: 'srv_synthetic_e2e_key',
         webhookSigningSecret: FAKE_SIGNING_SECRET,
         webhookId: 'wh_synthetic_e2e',
+        outboundWebhookToken: 'out_e2e_tok_only',
       },
       fieldValue: FieldValue,
       nowMs: () => FIXED_NOW_MS,
@@ -290,5 +291,44 @@ describe('Sarvam Signed Webhook E2E (Production Raw-Body Middleware + Firestore 
     assert.equal(updatedData.callStatus, 'COMPLETED');
     assert.equal(updatedData.callDuration, 75);
     assert.equal((updatedData.callbackHistory as any[]).length, 1);
+
+    // Token-authenticated Instant Outbound webhook persists to Firestore Emulator idempotently
+    const tokenCbPayload = JSON.stringify({
+      attempt_id: 'att_e2e_inline_2',
+      status: 'no_answer',
+      duration: 0,
+      interaction_id: `out_inline_${inboundId}`,
+      failure_reason: 'No answer',
+      webhook_config: {
+        metadata: { source: 'bhojanos', channel: 'outbound', leadId: body1.leadId },
+      },
+    });
+    const resInline = await fetch(
+      `${baseUrl}/api/public/sarvam/voice-agent-outbound-webhook/out_e2e_tok_only`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: tokenCbPayload,
+      },
+    );
+    assert.equal(resInline.status, 200);
+    const bodyInline = await resInline.json();
+    assert.equal(bodyInline.callStatus, 'NO_ANSWER');
+
+    const resInlineDup = await fetch(
+      `${baseUrl}/api/public/sarvam/voice-agent-outbound-webhook/out_e2e_tok_only`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: tokenCbPayload,
+      },
+    );
+    assert.equal(resInlineDup.status, 200);
+    assert.equal((await resInlineDup.json()).duplicate, true);
+
+    const afterInline = (await db.collection('salesPipeline').doc(body1.leadId).get()).data()!;
+    assert.equal(afterInline.callStatus, 'NO_ANSWER');
+    assert.equal(afterInline.lastOutboundAttemptId, 'att_e2e_inline_2');
+    assert.equal((afterInline.callbackHistory as any[]).length, 2);
   });
 });

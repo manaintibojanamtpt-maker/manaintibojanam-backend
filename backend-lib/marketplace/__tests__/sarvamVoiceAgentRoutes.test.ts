@@ -90,6 +90,8 @@ async function startServer(options?: {
       apiKey: 'srv_test_secret_key_xyz',
       webhookSigningSecret: 'whsec_test_secret_123',
       webhookId: 'wh_bhojanos_001',
+      outboundWebhookToken: 'out_tok_synthetic_test_only',
+      outboundWebhookBaseUrl: 'https://manaintibojanam-backend.onrender.com',
     },
     fieldValue: FieldValue,
     requireSuperadmin,
@@ -432,6 +434,16 @@ describe('Sarvam Voice Agents Integration (Proxy, Inbound, Outbound, Signed Webh
         outboundPayloadSeen.app_config.connection_config.connection_id,
         'c0fb5950-67-4d7b6942-3421',
       );
+      assert.equal(
+        outboundPayloadSeen.webhook_config.url,
+        'https://manaintibojanam-backend.onrender.com/api/public/sarvam/voice-agent-outbound-webhook/out_tok_synthetic_test_only',
+      );
+      assert.equal(outboundPayloadSeen.webhook_config.webhook_id, undefined);
+      assert.deepEqual(outboundPayloadSeen.webhook_config.metadata, {
+        source: 'bhojanos',
+        channel: 'outbound',
+        leadId: 'lead_consented',
+      });
 
       // Duplicate rapid call rejected (409)
       const dupCall = await fetch(`${baseUrl}/api/platform/leads/lead_consented/outbound-call`, {
@@ -543,6 +555,154 @@ describe('Sarvam Voice Agents Integration (Proxy, Inbound, Outbound, Signed Webh
         },
       });
       assert.equal(evilRes.headers.get('access-control-allow-origin'), null);
+    } finally {
+      close();
+    }
+  });
+
+  it('normalizes Sarvam 422 structured error payloads and handles token-authenticated outbound callbacks idempotently', async () => {
+    assert.equal(
+      shouldBypassTenantValidation(
+        '/api/public/sarvam/voice-agent-outbound-webhook/out_tok_synthetic_test_only',
+        'POST',
+      ),
+      true,
+    );
+    assert.equal(
+      shouldBypassTenantValidation(
+        '/api/public/sarvam/voice-agent-outbound-webhook/out_tok_synthetic_test_only',
+        'GET',
+      ),
+      false,
+    );
+
+    const mock422Fetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            message: '(422) Invalid Parameter',
+            code: 'INVALID_PARAMETER',
+            data: { details: 'webhook_config.url: Field required' },
+          },
+        }),
+        { status: 422, headers: { 'Content-Type': 'application/json' } },
+      );
+
+    const { store, baseUrl, close } = await startServer({
+      allowSuperadmin: true,
+      fetchFn: mock422Fetch,
+    });
+
+    try {
+      store.set('salesPipeline/lead_422', {
+        leadId: 'lead_422',
+        mobileNumber: '+919848012399',
+        status: 'NEW',
+        contactConsent: 'GRANTED',
+        consent: { status: 'GRANTED' },
+      });
+
+      const r422 = await fetch(`${baseUrl}/api/platform/leads/lead_422/outbound-call`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer super-token' },
+      });
+      assert.equal(r422.status, 422);
+      const b422 = await r422.json();
+      assert.equal(typeof b422.error, 'string');
+      assert.match(b422.error, /\(422\) Invalid Parameter/);
+      assert.match(b422.error, /webhook_config\.url: Field required/);
+      assert.equal(b422.details, 'webhook_config.url: Field required');
+      assert.equal(b422.code, 'INVALID_PARAMETER');
+
+      // Invalid token rejected with 401
+      const badTok = await fetch(
+        `${baseUrl}/api/public/sarvam/voice-agent-outbound-webhook/wrong_token`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            attempt_id: 'att_1',
+            status: 'connected',
+            webhook_config: { metadata: { leadId: 'lead_422' } },
+          }),
+        },
+      );
+      assert.equal(badTok.status, 401);
+
+      // Missing token route returns 404 (not matched)
+      const missingTok = await fetch(
+        `${baseUrl}/api/public/sarvam/voice-agent-outbound-webhook/`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ attempt_id: 'att_1' }),
+        },
+      );
+      assert.notEqual(missingTok.status, 200);
+
+      // Unknown leadId never creates a new lead (returns 404)
+      const unknownLead = await fetch(
+        `${baseUrl}/api/public/sarvam/voice-agent-outbound-webhook/out_tok_synthetic_test_only`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            attempt_id: 'att_unknown',
+            status: 'connected',
+            webhook_config: { metadata: { leadId: 'does_not_exist' } },
+          }),
+        },
+      );
+      assert.equal(unknownLead.status, 404);
+      assert.equal(store.has('salesPipeline/does_not_exist'), false);
+
+      // Test connected, no_answer, busy, failed statuses + attempt_id idempotency
+      for (const [idx, [rawStatus, expectedStatus]] of (
+        [
+          ['connected', 'CONNECTED'],
+          ['no_answer', 'NO_ANSWER'],
+          ['busy', 'BUSY'],
+          ['failed', 'FAILED'],
+        ] as const
+      ).entries()) {
+        const attemptId = `att_status_${idx}`;
+        const cbRes = await fetch(
+          `${baseUrl}/api/public/sarvam/voice-agent-outbound-webhook/out_tok_synthetic_test_only`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              attempt_id: attemptId,
+              status: rawStatus,
+              duration: idx * 10,
+              interaction_id: `int_${attemptId}`,
+              failure_reason: rawStatus === 'failed' ? 'Carrier busy' : undefined,
+              webhook_config: { metadata: { source: 'bhojanos', channel: 'outbound', leadId: 'lead_422' } },
+            }),
+          },
+        );
+        assert.equal(cbRes.status, 200);
+        const cbBody = await cbRes.json();
+        assert.equal(cbBody.callStatus, expectedStatus);
+      }
+
+      // Duplicate attempt_id delivery does not append duplicate callbackHistory entry
+      const dupCb = await fetch(
+        `${baseUrl}/api/public/sarvam/voice-agent-outbound-webhook/out_tok_synthetic_test_only`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            attempt_id: 'att_status_0',
+            status: 'connected',
+            webhook_config: { metadata: { leadId: 'lead_422' } },
+          }),
+        },
+      );
+      assert.equal(dupCb.status, 200);
+      assert.equal((await dupCb.json()).duplicate, true);
+      const savedLead = store.get('salesPipeline/lead_422');
+      assert.equal((savedLead?.callbackHistory as any[]).length, 4);
     } finally {
       close();
     }

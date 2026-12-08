@@ -355,7 +355,11 @@ export default function BhojanOSSuperAdmin() {
       void loadData({ silent: true });
       return result;
     } catch (error: any) {
-      toast.error(error?.message || 'Failed to initiate outbound callback');
+      const msg =
+        typeof error?.message === 'string' && error.message !== '[object Object]'
+          ? error.message
+          : 'Failed to initiate outbound callback';
+      toast.error(msg);
       throw error;
     }
   };
