@@ -1,4 +1,4 @@
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import type { Request, Response, NextFunction } from 'express';
 import type { Firestore } from 'firebase-admin/firestore';
 
@@ -92,7 +92,7 @@ export function createTenantAwareRateLimiter(
     keyGenerator: (req: Request) => {
       // Use tenant ID + IP for more granular limiting
       const tenantId = getTenantId?.(req) || req.headers['x-tenant-id'] || req.query.tenantId;
-      const ip = req.ip || req.socket.remoteAddress || 'unknown';
+      const ip = ipKeyGenerator(req.ip || req.socket?.remoteAddress || 'unknown');
       return `tenant:${tenantId || 'anon'}:ip:${ip}`;
     },
     skip: config.skip,
@@ -115,7 +115,7 @@ export function createUserAwareRateLimiter(config: RateLimitConfig) {
     message: config.message,
     keyGenerator: (req: Request) => {
       // Use user ID if available, fallback to IP
-      const userId = (req as any).user?.uid || req.ip || 'unknown';
+      const userId = (req as any).user?.uid || ipKeyGenerator(req.ip || 'unknown');
       return `user:${userId}`;
     },
     handler: (req: Request, res: Response) => {
@@ -167,7 +167,7 @@ export function createTierAwareRateLimiter(
         legacyHeaders: false,
         message: baseConfig.message,
         keyGenerator: (req: Request) => {
-          const userId = (req as any).user?.uid || req.ip || 'unknown';
+          const userId = (req as any).user?.uid || ipKeyGenerator(req.ip || 'unknown');
           return `user:${userId}`;
         },
         handler: (req: Request, res: Response) => {

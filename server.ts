@@ -1533,7 +1533,7 @@ app.use(
     verify: (req: any, _res, buf) => {
       req.rawBody = buf;
     },
-  })
+  }),
 );
 
 // Correlation ID Middleware
