@@ -32,6 +32,7 @@ import {
   type AiCanaryAssistGateResult,
 } from './rollout/aiRolloutPolicy.js';
 import { OpenRouterClientError, openRouterChatCompletion } from './openRouterClient.js';
+import { getSarvamModelRouter, type SarvamModelRole } from './sarvamModelRouter.js';
 import {
   applyClaimedSideEffectGuard,
   evaluateAssistSafety,
@@ -215,12 +216,13 @@ export function registerAiGatewayRoutes(
         'AI gateway is disabled. Set AI_GATEWAY_ENABLED=true on the server to enable.',
       );
     }
-    if (!latest.apiKey) {
+    const sarvamApiKey = (process.env.SARVAM_API_KEY || '').trim();
+    if (!latest.apiKey && !sarvamApiKey) {
       return jsonError(
         res,
         503,
         'AI_GATEWAY_NOT_CONFIGURED',
-        'OPENROUTER_API_KEY is not configured on the server.',
+        'Neither SARVAM_API_KEY nor OPENROUTER_API_KEY is configured on the server.',
       );
     }
 
@@ -444,13 +446,47 @@ export function registerAiGatewayRoutes(
           ? ` ${buildOrderingSystemAddon(ordering.context)}`
           : '';
       const systemPrompt = `${buildModeSystemPrompt(body.mode)} ${buildStructuredOutputSystemAddon(body.mode)}${postOrderAddon}${orderingAddon}${languageAddon}`;
-      const completion = await openRouterChatCompletion({
-        config: latest,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: message },
-        ],
-      });
+
+      let completion: { text: string; model: string; providerName: 'sarvam' | 'openrouter' };
+      if (sarvamApiKey) {
+        const hasIndicScript = /[\u0900-\u0D7F]/.test(message);
+        const isIndicLang = /^(te|hi|ta|kn|mr|bn|gu|pa)/i.test(preferredLanguage);
+        const role: SarvamModelRole =
+          body.mode === 'merchant_marketing'
+            ? 'BUSINESS_REASONING'
+            : hasIndicScript || isIndicLang
+              ? 'VOICE_CONVERSATION'
+              : 'FAST_INTENT';
+        const sarvamRouter = getSarvamModelRouter();
+        const sarvamResult = await sarvamRouter.complete({
+          role,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: message },
+          ],
+          maxTokens: role === 'BUSINESS_REASONING' ? 3000 : 512,
+          strictLive: true,
+          tenantId: ordering.context?.restaurantId,
+        });
+        completion = {
+          text: sarvamResult.message.content,
+          model: sarvamResult.model,
+          providerName: 'sarvam',
+        };
+      } else {
+        const openRouterResult = await openRouterChatCompletion({
+          config: latest,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: message },
+          ],
+        });
+        completion = {
+          text: openRouterResult.text,
+          model: openRouterResult.model,
+          providerName: 'openrouter',
+        };
+      }
 
       const parsed = parseStructuredAssistOutput({
         mode: body.mode,
@@ -501,7 +537,7 @@ export function registerAiGatewayRoutes(
         allowedCapabilities: getAllowedCapabilities(body.mode),
         sideEffects: [],
         provider: {
-          name: 'openrouter',
+          name: completion.providerName,
           model: completion.model,
         },
         meta: {

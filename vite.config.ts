@@ -74,7 +74,6 @@ export default defineConfig(({ mode }) => {
           globIgnores: [
             '**/version.json',
             '**/assets/admin-panel-*.js',
-            '**/assets/checkout-*.js',
             '**/assets/my-orders-*.js',
             '**/assets/owner-shell-*.js',
             '**/assets/vendor-firebase-*.js',

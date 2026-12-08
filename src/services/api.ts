@@ -968,12 +968,28 @@ export type PendingKycTenant = {
   updatedAt?: unknown;
 };
 
+export type LeadFunnelCounts = {
+  website_visit: number;
+  widget_open: number;
+  conversation_start: number;
+  conversation_complete: number;
+  business_qualified: number;
+  mobile_collected: number;
+  consent_granted: number;
+  leads_registered: number;
+  demos_scheduled: number;
+  demos_completed: number;
+  onboardings_started: number;
+  customers_converted: number;
+};
+
 export type SuperadminPlatformPayload = {
   tenants: any[];
   leads: any[];
   releases: ReleaseNote[];
   metrics: PlatformSuperadminMetrics;
   pendingKyc?: PendingKycTenant[];
+  leadFunnel?: LeadFunnelCounts;
   projectId?: string | null;
   syncedAt?: string | null;
 };
@@ -1016,6 +1032,7 @@ export const fetchSuperadminPlatformData = async (options?: {
     pendingKyc: Array.isArray(payload.pendingKyc)
       ? (payload.pendingKyc as PendingKycTenant[])
       : undefined,
+    leadFunnel: payload.leadFunnel as LeadFunnelCounts | undefined,
     projectId: payload.projectId ?? null,
     syncedAt: typeof payload.syncedAt === 'string' ? payload.syncedAt : null,
   };
@@ -1093,10 +1110,194 @@ async function platformSuperadminFetch(
   });
   const payload = await res.json().catch(() => ({}));
   if (!res.ok || payload.success === false) {
-    throw new Error(payload.error || 'Platform request failed');
+    const err = new Error(payload.error || 'Platform request failed') as Error & {
+      status?: number;
+      code?: string;
+      retryable?: boolean;
+    };
+    err.status = res.status;
+    err.code = payload.code;
+    err.retryable = payload.retryable;
+    throw err;
   }
   return payload;
 }
+
+export type RelationshipIssueCode =
+  | 'MISSING_OWNER_PROFILE'
+  | 'ORPHANED_TENANT_REFERENCE'
+  | 'TENANT_MISSING_OWNER_REF'
+  | 'OWNER_MISSING_TENANT_REF'
+  | 'OWNER_REFERENCE_MISMATCH'
+  | 'TENANT_SLUG_ID_MISMATCH';
+
+export type RegistryOwnerSummary = {
+  uid: string;
+  profileDocId: string;
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  role: string | null;
+  referralCode: string | null;
+  createdAt: string | null;
+  createdAtMs: number;
+  ownedTenantIds: string[];
+};
+
+export type RegistryTenantSummary = {
+  canonicalTenantId: string;
+  name: string | null;
+  slug: string | null;
+  ownerReference: {
+    ownerId: string | null;
+    ownerUid: string | null;
+    ownerEmail: string | null;
+  };
+  status: string | null;
+  storeStatus: string | null;
+  createdAt: string | null;
+  createdAtMs: number;
+  subscriptionPlan: string | null;
+  subscriptionStatus: string | null;
+  trialExpiresAt: string | null;
+  kycVerificationLevel: number | null;
+  kycStatus: string | null;
+  emailVerificationStatus: string | null;
+  mobileVerificationStatus: string | null;
+};
+
+export type RegistryRelationship = {
+  ownerProfileExists: boolean;
+  tenantExists: boolean;
+  ownerReferencesTenant: boolean;
+  tenantReferencesOwner: boolean;
+  isConsistent: boolean;
+  issues: RelationshipIssueCode[];
+};
+
+export type OwnerRegistryEntry = {
+  entryId: string;
+  owner: RegistryOwnerSummary | null;
+  tenant: RegistryTenantSummary | null;
+  linkedTenantsCount: number;
+  relationship: RegistryRelationship;
+};
+
+export type OwnerRegistrySummaryMetrics = {
+  totalOwners: number;
+  totalTenants: number;
+  totalLinkedTenants: number;
+  activeTenants: number;
+  trialingSubscriptions: number;
+  pendingKyc: number;
+  relationshipInconsistencies: number;
+};
+
+export type OwnerRegistryPayload = {
+  success: true;
+  entries: OwnerRegistryEntry[];
+  summary: OwnerRegistrySummaryMetrics;
+  projectId: string | null;
+  syncedAt: string;
+  cacheStatus?: 'HIT' | 'STALE' | 'MISS';
+  stale?: boolean;
+};
+
+export const fetchOwnerRegistry = async (options?: {
+  forceRefreshToken?: boolean;
+}): Promise<OwnerRegistryPayload> => {
+  const payload = await platformSuperadminFetch(
+    `/api/platform/owner-registry?_=${Date.now()}`,
+    { cache: 'no-store', forceRefreshToken: options?.forceRefreshToken },
+  );
+  return {
+    success: true,
+    entries: Array.isArray(payload.entries) ? payload.entries : [],
+    summary: payload.summary ?? {
+      totalOwners: 0,
+      totalTenants: 0,
+      totalLinkedTenants: 0,
+      activeTenants: 0,
+      trialingSubscriptions: 0,
+      pendingKyc: 0,
+      relationshipInconsistencies: 0,
+    },
+    projectId: payload.projectId ?? null,
+    syncedAt: typeof payload.syncedAt === 'string' ? payload.syncedAt : new Date().toISOString(),
+    cacheStatus: payload.cacheStatus,
+    stale: Boolean(payload.stale),
+  };
+};
+
+export type SalesLeadStatus =
+  | 'NEW'
+  | 'CONTACTED'
+  | 'DEMO_SCHEDULED'
+  | 'DEMO_COMPLETED'
+  | 'ONBOARDING'
+  | 'CONVERTED'
+  | 'LOST';
+
+export const updatePlatformLead = async (
+  leadId: string,
+  patch: {
+    status?: SalesLeadStatus;
+    assignedTo?: string | null;
+    followUpNotes?: string | null;
+    nextFollowUpAt?: string | null;
+    convertedTenantId?: string | null;
+  },
+) => {
+  return platformSuperadminFetch(`/api/platform/leads/${encodeURIComponent(leadId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+};
+
+function resolvePublicApiBase(): string {
+  if (
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'bhojanos.com' || window.location.hostname === 'www.bhojanos.com')
+  ) {
+    return window.location.origin;
+  }
+  return API_BASE_URL;
+}
+
+export const submitWebsiteSamvaadLead = async (payload: Record<string, unknown>) => {
+  const res = await fetch(`${resolvePublicApiBase()}/api/public/samvaad/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success === false) {
+    throw new Error(data.error || 'Unable to register demo request.');
+  }
+  return data as { success: true; leadId: string; status: string };
+};
+
+export const trackLeadFunnelEvent = async (
+  event:
+    | 'website_visit'
+    | 'widget_open'
+    | 'conversation_start'
+    | 'conversation_complete'
+    | 'business_qualified'
+    | 'mobile_collected'
+    | 'consent_granted',
+): Promise<void> => {
+  try {
+    await fetch(`${resolvePublicApiBase()}/api/public/analytics/lead-funnel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ event }),
+      keepalive: true,
+    });
+  } catch {
+    // Non-blocking analytics
+  }
+};
 
 export const fetchPendingKyc = async (): Promise<PendingKycTenant[]> => {
   const payload = await platformSuperadminFetch('/api/platform/kyc/pending');
@@ -1143,5 +1344,19 @@ export const updatePlatformHomeHeroConfig = async (config: PlatformHomeHeroConfi
   return platformSuperadminFetch('/api/platform/orderbhojan-home-hero', {
     method: 'PUT',
     body: JSON.stringify(config),
+  });
+};
+
+export function getSarvamAppRuntimeProxyBaseUrl(): string {
+  const base = API_BASE_URL.replace(/\/+$/, '');
+  return base ? `${base}/api/public/sarvam/app-runtime/` : '/api/public/sarvam/app-runtime/';
+}
+
+export const triggerLeadOutboundCall = async (
+  leadId: string,
+): Promise<{ success: boolean; leadId: string; attemptId: string; callStatus: string }> => {
+  return platformSuperadminFetch(`/api/platform/leads/${encodeURIComponent(leadId)}/outbound-call`, {
+    method: 'POST',
+    body: JSON.stringify({}),
   });
 };

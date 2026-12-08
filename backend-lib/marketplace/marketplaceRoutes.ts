@@ -13,6 +13,11 @@ import {
   type MarketplaceQuoteRequest,
 } from './projectCheckout.js';
 import { signGuestOrderToken, verifyGuestOrderToken, parseGuestAuthorizationHeader } from '../guestOrderToken.js';
+import {
+  submitOrderAndDishFeedback,
+  dismissOrderFeedbackPrompt,
+  FeedbackValidationError,
+} from './dishRatingsService.js';
 import { projectOrderSummary } from './projectMarketplaceOrders.js';
 import { normalizeOrderStatus } from '../orders/canonicalOrderLifecycle.js';
 import { resolveCurrentCanonicalStatus } from '../orders/canonicalStatusWriter.js';
@@ -56,6 +61,12 @@ import { shadowReadOrder, isProjectionReadsEnabled, isShadowReadsEnabled } from 
 import { registerMarketplaceCustomerRoutes } from './marketplaceCustomerRoutes.js';
 import { registerMarketplaceLocationRoutes } from './marketplaceLocationRoutes.js';
 import { loadTenantBySlug, loadTenantDocBySlug } from './marketplaceTenantLoader.js';
+import { BoundedReadCache } from '../shared/boundedReadCache.js';
+import {
+  isFirestoreQuotaError,
+  sharedFirestoreQuotaTracker,
+  type QuotaBackoffTracker,
+} from '../shared/firestoreQuotaBackoff.js';
 import { registerMarketplaceMediaPublicRoute } from './ownerStorefrontMediaRoutes.js';
 import { notifyOwnerUpiOrderPending } from './ownerOrdersRoutes.js';
 import {
@@ -133,38 +144,7 @@ function resolveAuthenticatedUserId(req: Request): string | null {
 
 
 
-const MENU_DIETARY_CACHE_TTL_MS = 60_000;
-const menuDietaryCache = new Map<
-  string,
-  { types: ('veg' | 'non-veg')[]; expiresAt: number }
->();
-
-async function loadMenuDietaryTypes(
-  db: Firestore,
-  tenantId: string,
-  tenantSlug?: string,
-): Promise<('veg' | 'non-veg')[]> {
-  const cacheKey = tenantId || tenantSlug || '';
-  const cached = menuDietaryCache.get(cacheKey);
-  if (cached && Date.now() < cached.expiresAt) {
-    return cached.types;
-  }
-
-  const snapshot = await queryMenuForTenant(db, tenantId, tenantSlug);
-  const types: ('veg' | 'non-veg')[] = [];
-  for (const doc of snapshot.docs) {
-    const type = doc.data().type;
-    types.push(type === 'veg' ? 'veg' : 'non-veg');
-  }
-
-  if (cacheKey) {
-    menuDietaryCache.set(cacheKey, {
-      types,
-      expiresAt: Date.now() + MENU_DIETARY_CACHE_TTL_MS,
-    });
-  }
-  return types;
-}
+import { loadMenuDietaryTypes } from './menuDietaryLoader.js';
 
 async function loadMenuItems(
   db: Firestore,
@@ -239,11 +219,27 @@ export function registerMarketplaceRoutes(
     verifyFirebaseToken?: (req: Request, res: Response, next: () => void) => void;
     sendWhatsAppNotification?: (to: string, message: string) => Promise<void>;
     notifyCustomer?: (order: Record<string, unknown>, status: string) => Promise<void>;
+    quotaTracker?: QuotaBackoffTracker;
+    log?: (level: 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
   },
 ): void {
   registerMarketplaceMediaPublicRoute(app, db);
   const prefix = '/api/marketplace';
   const verifyFirebaseToken = deps?.verifyFirebaseToken;
+  const quotaTracker = deps?.quotaTracker ?? sharedFirestoreQuotaTracker;
+  const storeOpsCache = new BoundedReadCache<{
+    slug: string;
+    tenantId: string;
+    storeOperations: Record<string, unknown>;
+    acceptingOrders: boolean;
+    storeStatus: string;
+    tenantSyncRevision?: string;
+  }>({
+    name: 'marketplace-store-operations',
+    ttlMs: Number(process.env.STORE_OPERATIONS_CACHE_TTL_MS || 30_000),
+    staleWhileErrorTtlMs: Number(process.env.STORE_OPERATIONS_STALE_TTL_MS || 300_000),
+    maxEntries: 200,
+  });
 
   const guestTrackingLimiter = rateLimit({
     windowMs: 60 * 1000,
@@ -535,29 +531,118 @@ export function registerMarketplaceRoutes(
   });
 
   app.get(`${prefix}/restaurants/:slug/store-operations`, async (req: Request, res: Response) => {
-    try {
-      const slug = String(req.params.slug);
-      const loaded = await loadTenantBySlug(db, slug);
-      if (!loaded) {
-        return res.status(404).json(notFound(`Restaurant not found: ${slug}`));
-      }
-      const timing = resolveStoreTiming(loaded.tenant, loaded.raw);
-      sendMarketplaceJson(
+    const startedAt = Date.now();
+    const slug = String(req.params.slug || '').trim();
+    const cacheKey = `store-ops:${slug.toLowerCase()}`;
+    const correlationId = (req.headers['x-correlation-id'] as string | undefined) || undefined;
+
+    const fresh = storeOpsCache.getFresh(cacheKey);
+    if (fresh) {
+      res.setHeader('X-Cache', 'HIT');
+      return sendMarketplaceJson(
         res,
         success(
           {
-            slug: loaded.tenant.slug,
-            tenantId: loaded.tenant.id,
-            storeOperations: loaded.raw.storeOperations ?? {},
-            acceptingOrders: isStoreOpenNow(timing),
-            storeStatus: typeof loaded.raw.storeStatus === 'string' ? loaded.raw.storeStatus : 'draft',
+            slug: fresh.slug,
+            tenantId: fresh.tenantId,
+            storeOperations: fresh.storeOperations,
+            acceptingOrders: fresh.acceptingOrders,
+            storeStatus: fresh.storeStatus,
           },
-          { tenantSyncRevision: extractTenantSyncRevision(loaded.raw) },
+          { tenantSyncRevision: fresh.tenantSyncRevision },
+        ),
+      );
+    }
+
+    const sendStaleOr503 = () => {
+      const stale = storeOpsCache.getStale(cacheKey);
+      if (stale) {
+        res.setHeader('X-Cache', 'STALE');
+        deps?.log?.('warn', 'Serving stale store-operations during Firestore quota backoff', {
+          correlationId,
+          tenantId: stale.value.tenantId,
+          staleAgeMs: stale.ageMs,
+          latencyMs: Date.now() - startedAt,
+        });
+        return sendMarketplaceJson(
+          res,
+          success(
+            {
+              slug: stale.value.slug,
+              tenantId: stale.value.tenantId,
+              storeOperations: stale.value.storeOperations,
+              acceptingOrders: stale.value.acceptingOrders,
+              storeStatus: stale.value.storeStatus,
+            },
+            { tenantSyncRevision: stale.value.tenantSyncRevision },
+          ),
+        );
+      }
+      res.setHeader('X-Cache', 'MISS');
+      return res.status(503).json({
+        ok: false,
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Store operations temporarily unavailable due to database quota limits.',
+          retryable: true,
+        },
+      });
+    };
+
+    if (quotaTracker.isBackedOff()) {
+      return sendStaleOr503();
+    }
+
+    let readCount = 0;
+    try {
+      const loaded = await storeOpsCache.loadDeduped(cacheKey, async () => {
+        const result = await loadTenantBySlug(db, slug, { onRead: () => { readCount += 1; } });
+        if (!result) {
+          throw Object.assign(new Error(`Restaurant not found: ${slug}`), { statusCode: 404 });
+        }
+        const timing = resolveStoreTiming(result.tenant, result.raw);
+        return {
+          slug: result.tenant.slug,
+          tenantId: result.tenant.id,
+          storeOperations: (result.raw.storeOperations as Record<string, unknown>) ?? {},
+          acceptingOrders: isStoreOpenNow(timing),
+          storeStatus: typeof result.raw.storeStatus === 'string' ? result.raw.storeStatus : 'draft',
+          tenantSyncRevision: extractTenantSyncRevision(result.raw),
+        };
+      });
+
+      quotaTracker.noteSuccess('marketplace:store-operations', correlationId);
+      res.setHeader('X-Cache', 'MISS');
+      deps?.log?.('info', 'Store operations loaded', {
+        correlationId,
+        tenantId: loaded.tenantId,
+        readCount,
+        latencyMs: Date.now() - startedAt,
+      });
+
+      return sendMarketplaceJson(
+        res,
+        success(
+          {
+            slug: loaded.slug,
+            tenantId: loaded.tenantId,
+            storeOperations: loaded.storeOperations,
+            acceptingOrders: loaded.acceptingOrders,
+            storeStatus: loaded.storeStatus,
+          },
+          { tenantSyncRevision: loaded.tenantSyncRevision },
         ),
       );
     } catch (error: unknown) {
+      if ((error as { statusCode?: number }).statusCode === 404) {
+        return res.status(404).json(notFound(`Restaurant not found: ${slug}`));
+      }
+      if (isFirestoreQuotaError(error)) {
+        quotaTracker.noteQuotaExceeded('marketplace:store-operations', correlationId);
+        return sendStaleOr503();
+      }
       const message = error instanceof Error ? error.message : 'Failed to load store operations';
-      res.status(500).json({ ok: false, error: { code: 'INTERNAL', message, retryable: true } });
+      return res.status(500).json({ ok: false, error: { code: 'INTERNAL', message, retryable: true } });
     }
   });
 
@@ -1010,97 +1095,83 @@ export function registerMarketplaceRoutes(
       }
     });
 
-    app.post(`${prefix}/orders/:orderId/feedback`, verifyFirebaseToken, async (req: any, res: Response) => {
+    const resolveFeedbackActor = async (req: any, orderId: string): Promise<{ actorUserId?: string; guestOrderId?: string }> => {
+      const guestToken = parseGuestAuthorizationHeader(req.headers?.authorization as string | undefined);
+      if (guestToken) {
+        const verified = verifyGuestOrderToken(guestToken, orderId);
+        return { guestOrderId: verified.orderId };
+      }
+      if (verifyFirebaseToken) {
+        await new Promise<void>((resolve, reject) => {
+          verifyFirebaseToken(req, {
+            status: (code: number) => ({
+              json: (body: any) => reject(Object.assign(new Error(body?.error?.message || 'Unauthorized'), { statusCode: code })),
+            }),
+          } as unknown as Response, () => resolve());
+        });
+        return { actorUserId: req.user?.uid };
+      }
+      return {};
+    };
+
+    app.post(`${prefix}/orders/:orderId/feedback`, async (req: any, res: Response) => {
       try {
         const orderId = String(req.params.orderId ?? '').trim();
-        const rating = Number(req.body?.rating);
-        const feedback = typeof req.body?.feedback === 'string' ? req.body.feedback.trim() : '';
-        if (!orderId || !Number.isFinite(rating) || rating < 1 || rating > 5) {
-          return res.status(400).json({
-            ok: false,
-            error: { code: 'INVALID', message: 'rating between 1 and 5 is required', retryable: false },
-          });
+        if (!orderId) {
+          return res.status(400).json({ ok: false, error: { code: 'INVALID', message: 'orderId is required', retryable: false } });
+        }
+        const actor = await resolveFeedbackActor(req, orderId);
+        if (!actor.actorUserId && !actor.guestOrderId) {
+          return res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Authentication or guest token required', retryable: false } });
         }
 
-        const orderRef = db.collection('orders').doc(orderId);
-        const orderSnap = await orderRef.get();
-        if (!orderSnap.exists) {
-          return res.status(404).json(notFound('Order not found'));
-        }
-        const orderData = orderSnap.data() as Record<string, unknown>;
-        if (String(orderData.userId ?? '') !== req.user.uid) {
-          return res.status(403).json({
-            ok: false,
-            error: { code: 'FORBIDDEN', message: 'Not your order', retryable: false },
-          });
-        }
-        const canonicalStatus = resolveCurrentCanonicalStatus(orderData);
-        if (canonicalStatus !== 'COMPLETED' && normalizeOrderStatus(orderData.status) !== 'COMPLETED') {
-          return res.status(400).json({
-            ok: false,
-            error: { code: 'INVALID', message: 'Feedback is only allowed after delivery', retryable: false },
-          });
-        }
-        if (orderData.reviewed === true || orderData.feedbackStatus === 'SUBMITTED') {
-          return res.status(409).json({
-            ok: false,
-            error: { code: 'ALREADY_SUBMITTED', message: 'Feedback already submitted for this order', retryable: false },
-          });
-        }
-
-        const tenantId = String(orderData.tenantId ?? '').trim();
-        let tenantRatingUpdate: Record<string, unknown> | undefined;
-        if (tenantId) {
-          const tenantSnap = await db.collection('tenants').doc(tenantId).get();
-          if (tenantSnap.exists) {
-            const tenantData = tenantSnap.data() as Record<string, unknown>;
-            const marketplace =
-              tenantData.marketplace && typeof tenantData.marketplace === 'object'
-                ? (tenantData.marketplace as Record<string, unknown>)
-                : {};
-            const prevCount = Number(marketplace.ratingCount ?? 0);
-            const prevRating = Number(marketplace.rating ?? 0);
-            const newCount = prevCount + 1;
-            const newRating =
-              prevCount === 0 ? rating : (prevRating * prevCount + rating) / newCount;
-            tenantRatingUpdate = {
-              marketplace: {
-                ...marketplace,
-                rating: Math.round(newRating * 10) / 10,
-                ratingCount: newCount,
-              },
-              updatedAt: FieldValue.serverTimestamp(),
-            };
-          }
-        }
-
-        const batch = db.batch();
-        batch.update(orderRef, {
-          rating,
-          feedback: feedback || null,
-          reviewed: true,
-          feedbackStatus: 'SUBMITTED',
-          feedbackSubmittedAt: FieldValue.serverTimestamp(),
-        });
-        batch.set(db.collection('reviews').doc(), {
+        const result = await submitOrderAndDishFeedback(db, FieldValue, {
           orderId,
-          userId: req.user.uid,
-          rating,
-          feedback: feedback || null,
-          items: Array.isArray(orderData.items) ? orderData.items : [],
-          tenantId: orderData.tenantId ?? null,
-          createdAt: FieldValue.serverTimestamp(),
+          actorUserId: actor.actorUserId,
+          guestOrderId: actor.guestOrderId,
+          rating: req.body?.rating !== undefined ? Number(req.body.rating) : undefined,
+          feedback: typeof req.body?.feedback === 'string' ? req.body.feedback : undefined,
+          dishRatings: Array.isArray(req.body?.dishRatings) ? req.body.dishRatings : undefined,
         });
-        if (tenantId && tenantRatingUpdate) {
-          batch.set(db.collection('tenants').doc(tenantId), tenantRatingUpdate, { merge: true });
-        }
-        await batch.commit();
 
-        const updated = await getMarketplaceOrderForUser(db, orderId, req.user.uid, FieldValue);
-        sendMarketplaceJson(res, success(updated?.tracking ?? null));
+        const updated = actor.actorUserId
+          ? await getMarketplaceOrderForUser(db, orderId, actor.actorUserId, FieldValue)
+          : null;
+        sendMarketplaceJson(res, success(updated?.tracking ?? result));
       } catch (error: unknown) {
+        if (error instanceof FeedbackValidationError) {
+          return res.status(error.statusCode).json({
+            ok: false,
+            error: { code: error.code, message: error.message, retryable: false },
+          });
+        }
+        const statusCode = (error as { statusCode?: number }).statusCode ?? 500;
         const message = error instanceof Error ? error.message : 'Failed to submit feedback';
-        res.status(500).json({ ok: false, error: { code: 'INTERNAL', message, retryable: true } });
+        res.status(statusCode).json({ ok: false, error: { code: statusCode === 401 ? 'UNAUTHORIZED' : 'INTERNAL', message, retryable: statusCode >= 500 } });
+      }
+    });
+
+    app.post(`${prefix}/orders/:orderId/feedback/dismiss`, async (req: any, res: Response) => {
+      try {
+        const orderId = String(req.params.orderId ?? '').trim();
+        const actor = await resolveFeedbackActor(req, orderId);
+        if (!actor.actorUserId && !actor.guestOrderId) {
+          return res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Authentication or guest token required', retryable: false } });
+        }
+        const result = await dismissOrderFeedbackPrompt(db, {
+          orderId,
+          actorUserId: actor.actorUserId,
+          guestOrderId: actor.guestOrderId,
+        });
+        sendMarketplaceJson(res, success(result));
+      } catch (error: unknown) {
+        if (error instanceof FeedbackValidationError) {
+          return res.status(error.statusCode).json({
+            ok: false,
+            error: { code: error.code, message: error.message, retryable: false },
+          });
+        }
+        res.status(500).json({ ok: false, error: { code: 'INTERNAL', message: 'Failed to dismiss prompt', retryable: true } });
       }
     });
   }

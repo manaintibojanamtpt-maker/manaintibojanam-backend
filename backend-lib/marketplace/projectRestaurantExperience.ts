@@ -104,11 +104,11 @@ function formatPriceRange(priceForTwo?: number): string | undefined {
 
 function resolveKitchenDietary(
   tenant: FirestoreTenantRecord,
-  menuTypes?: readonly ('veg' | 'non-veg')[],
+  menuTypes?: readonly ('veg' | 'non-veg' | 'unknown')[],
 ): KitchenDietaryProfile {
+  if (menuTypes?.length) return resolveKitchenDietaryFromMenuTypes(menuTypes);
   const cuisines = tenant.marketplace?.cuisineTags ?? tenant.cuisineTags ?? [];
   if (cuisines.some((c) => /pure veg|pure_veg/i.test(c))) return 'pure_veg';
-  if (menuTypes?.length) return resolveKitchenDietaryFromMenuTypes(menuTypes);
   if (tenant.businessType === 'pure_veg_cloud_kitchen') return 'pure_veg';
   return 'unknown';
 }

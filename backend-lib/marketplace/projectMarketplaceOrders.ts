@@ -257,6 +257,8 @@ export function projectOrderSummary(orderId: string, data: OrderRecord, displayN
     displayName,
     status,
     lifecycleStatus: lifecycleStatus || status,
+    paymentMethod: String(data.paymentMethod ?? ''),
+    isCOD: String(data.paymentMethod ?? '').toLowerCase() === 'cod' || data.isCOD === true,
     paymentStatus: String(data.paymentStatus ?? 'pending'),
     grandTotal: Number(data.totalAmount ?? data.total ?? 0),
     createdAt: readTimestamp(data.createdAt),
@@ -473,10 +475,16 @@ export function projectOrderTracking(
       : undefined,
     invoice,
     feedback: {
-      eligible: signedInOwner && completed && String(data.status).toUpperCase() === 'DELIVERED',
+      eligible:
+        signedInOwner &&
+        status === 'DELIVERED' &&
+        safeText(data.paymentStatus) !== 'pending' &&
+        !reviewed,
       submitted: reviewed,
+      dismissed: Boolean(data.feedbackPromptDismissedAt),
       rating: typeof data.rating === 'number' ? data.rating : undefined,
       comment: safeText(data.feedback),
+      dishRatings: Array.isArray(data.dishRatings) ? data.dishRatings : undefined,
     },
     reorder:
       items.length > 0 && restaurantSlug

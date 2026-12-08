@@ -8,6 +8,11 @@ import './marketing.css';
 
 // Existing Marketing Pages
 const OnboardKitchen = lazy(() => import('./pages/OnboardKitchen'));
+const SamvaadSalesAssistant = lazy(() =>
+  import('./components/marketing/SamvaadSalesAssistant').then((m) => ({
+    default: m.SamvaadSalesAssistant,
+  })),
+);
 const AboutPage = lazy(() => import('./pages/marketing/AboutPage'));
 const PlatformPage = lazy(() => import('./pages/marketing/PlatformPage'));
 const SecurityPage = lazy(() => import('./pages/marketing/SecurityPage'));
@@ -92,6 +97,9 @@ export default function MarketingApp() {
         <BhojanOSDock />
         {/* Phase 8: flag-gated; returns null when VITE_FF_AI_MARKETING_ASSISTANT is OFF */}
         <MarketingAssistantRoot />
+        <Suspense fallback={null}>
+          <SamvaadSalesAssistant />
+        </Suspense>
         <Suspense fallback={<MarketingShell />}>
           <Routes>
           {/* Main Landing & Funnel */}

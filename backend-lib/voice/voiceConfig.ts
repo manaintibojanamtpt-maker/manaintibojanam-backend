@@ -81,8 +81,16 @@ export function resolveRecommendedSpeaker(
 
   // Bulbul v4 Flash Persona IDs
   if (normModel === 'bulbul:v4-flash' || normModel === 'bulbul:v4') {
-    // Explicit valid v4 personas
-    if (req === 'kavitha_te_conversation' || req === 'simran_en_customer' || req === 'ishita_enhi_customer') {
+    // Explicit valid female v4 personas from official Bulbul v4-flash catalog
+    if (
+      req === 'kavitha_te_conversation' ||
+      req === 'simran_en_customer' ||
+      req === 'ishita_enhi_customer' ||
+      req === 'aparna_hi_customer' ||
+      req === 'ritu_hi_customer' ||
+      req === 'aparna_en_edtech' ||
+      req === 'pooja_te_conversation'
+    ) {
       return req;
     }
     // Reject male speaker fallback for Aparna persona

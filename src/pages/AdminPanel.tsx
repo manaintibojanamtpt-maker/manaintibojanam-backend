@@ -47,6 +47,7 @@ import {
   onSnapshot, 
   doc, 
   getDoc, 
+  getDocs,
   addDoc, 
   setDoc,
   updateDoc, 
@@ -247,14 +248,19 @@ export default function AdminPanel() {
     isActive: true
   });
 
-  // ================= REAL-TIME LISTENERS =================
+  // ================= REAL-TIME & INITIAL ADMIN DATA =================
   useEffect(() => {
-    if (authLoading || !userProfile || (userProfile.role !== 'admin' && userProfile.role !== 'superadmin')) return;
+    const uid = userProfile?.userId;
+    const role = userProfile?.role;
+    if (authLoading || !uid || (role !== 'admin' && role !== 'superadmin')) return;
+
+    let active = true;
     setLoading(true);
 
-    // Menu Listener
+    // 1. Real-time Menu Listener
     const menuQuery = query(collection(getDb(), "menu"), orderBy("name"));
     const unsubscribeMenu = onSnapshot(menuQuery, (snapshot) => {
+      if (!active) return;
       const menuItems = snapshot.docs.map(doc => ({
         id: doc.id,
         ...doc.data(),
@@ -262,6 +268,7 @@ export default function AdminPanel() {
       } as MenuItem));
       setMenu(menuItems);
     }, (err) => {
+      if (!active) return;
       console.error("Menu Listener Error:", err);
       if (err.code === 'permission-denied') {
         toast.error("Menu data is unavailable due to permissions.");
@@ -272,106 +279,99 @@ export default function AdminPanel() {
       setLoading(false);
     });
 
-    // Orders Listener
+    // 2. Real-time Orders Listener
     const unsubscribeOrders = subscribeToOrders((ordersList) => {
+      if (!active) return;
       setOrders(ordersList);
       setLoading(false);
       setLastUpdated(new Date());
     }, undefined, (err) => {
+      if (!active) return;
       console.error("Orders Listener Error:", err);
       setLoading(false);
     });
 
-    // Coupons Listener
-    const unsubscribeCoupons = onSnapshot(collection(getDb(), "coupons"), (snapshot) => {
-      setCoupons(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-    });
+    // 3. Static / Non-realtime Admin Collections (one-shot getDocs prevents Firestore Target ID collisions)
+    const loadSecondaryAdminData = async () => {
+      const db = getDb();
+      const [
+        couponsRes,
+        reviewsRes,
+        bannersRes,
+        subscriptionsRes,
+        tenantSubscriptionsRes,
+        categoriesRes,
+        supportRes,
+        settingsRes,
+      ] = await Promise.allSettled([
+        getDocs(collection(db, "coupons")),
+        getDocs(query(collection(db, "reviews"), orderBy("createdAt", "desc"), limit(100))),
+        getDocs(query(collection(db, "banners"), orderBy("priority", "desc"))),
+        getDocs(query(collection(db, "subscriptions"), orderBy("createdAt", "desc"), limit(100))),
+        getDocs(query(collection(db, "tenants"), orderBy("updatedAt", "desc"), limit(100))),
+        getDocs(query(collection(db, "categories"), orderBy("priority", "desc"))),
+        getDocs(query(collection(db, "supportTickets"), orderBy("createdAt", "desc"), limit(100))),
+        getDoc(doc(db, "adminSettings", "global")),
+      ]);
 
-    // Reviews Listener
-    const unsubscribeReviews = onSnapshot(query(collection(getDb(), "reviews"), orderBy("createdAt", "desc"), limit(100)), (snapshot) => {
-      setReviews(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-    });
+      if (!active) return;
 
-    // Banners Listener
-    const bannersQuery = query(collection(getDb(), "banners"), orderBy("priority", "desc"));
-    const unsubscribeBanners = onSnapshot(bannersQuery, (snapshot) => {
-      setBanners(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-    }, (err) => {
-      console.error("Banners Listener Error:", err);
-      if (err.code === 'permission-denied') {
-        toast.error("Banners are unavailable due to permissions.");
-        return;
+      if (couponsRes.status === 'fulfilled') {
+        setCoupons(couponsRes.value.docs.map(d => ({ id: d.id, ...d.data() })));
       }
-    });
-
-    // Subscriptions Listener (Customer meal subscriptions)
-    const subscriptionsQuery = query(collection(getDb(), "subscriptions"), orderBy("createdAt", "desc"), limit(100));
-    const unsubscribeSubscriptions = onSnapshot(subscriptionsQuery, (snapshot) => {
-      setSubscriptions(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-    }, (err) => {
-      console.error("Subscriptions Listener Error:", err);
-    });
-
-    // Tenant Subscriptions Listener (SaaS plan subscriptions)
-    const tenantSubscriptionsQuery = query(collection(getDb(), "tenants"), orderBy("updatedAt", "desc"), limit(100));
-    const unsubscribeTenantSubscriptions = onSnapshot(tenantSubscriptionsQuery, (snapshot) => {
-      const tenants = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      // Filter to only those with subscription data
-      setTenantSubscriptions(tenants.filter(t => t.subscription && (t.subscription.planId || t.subscription.status)));
-    }, (err) => {
-      console.error("Tenant Subscriptions Listener Error:", err);
-    });
-
-    // Categories Listener
-    const categoriesQuery = query(collection(getDb(), "categories"), orderBy("priority", "desc"));
-    const unsubscribeCategories = onSnapshot(categoriesQuery, (snapshot) => {
-      setCategories(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-    }, (err) => {
-      console.error("Categories Listener Error:", err);
-      if (err.code === 'permission-denied') {
-        toast.error("Categories are unavailable due to permissions.");
-        return;
+      if (reviewsRes.status === 'fulfilled') {
+        setReviews(reviewsRes.value.docs.map(d => ({ id: d.id, ...d.data() })));
       }
-    });
-
-    // Support Tickets Listener
-    const supportQuery = query(collection(getDb(), "supportTickets"), orderBy("createdAt", "desc"), limit(100));
-    const unsubscribeSupport = onSnapshot(supportQuery, (snapshot) => {
-      setSupportTickets(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-    }, (err) => {
-      console.error("Support Tickets Listener Error:", err);
-      if (err.code === 'permission-denied') {
-        // Do not crash the entire admin page if support tickets are unavailable.
-        toast.error("Support tickets are unavailable due to permissions.");
-        return;
-      }
-    });
-
-    // Settings Fetch
-    const fetchSettings = async () => {
-      try {
-        const settingsDoc = await getDoc(doc(getDb(), "adminSettings", "global"));
-        if (settingsDoc.exists()) {
-          setSettings(settingsDoc.data() as any);
+      if (bannersRes.status === 'fulfilled') {
+        setBanners(bannersRes.value.docs.map(d => ({ id: d.id, ...d.data() })));
+      } else {
+        console.error("Banners Fetch Error:", bannersRes.reason);
+        if ((bannersRes.reason as { code?: string })?.code === 'permission-denied') {
+          toast.error("Banners are unavailable due to permissions.");
         }
-      } catch (err) {
-        console.error("Settings Fetch Error:", err);
+      }
+      if (subscriptionsRes.status === 'fulfilled') {
+        setSubscriptions(subscriptionsRes.value.docs.map(d => ({ id: d.id, ...d.data() })));
+      } else {
+        console.error("Subscriptions Fetch Error:", subscriptionsRes.reason);
+      }
+      if (tenantSubscriptionsRes.status === 'fulfilled') {
+        const tenants = tenantSubscriptionsRes.value.docs.map(d => ({ id: d.id, ...d.data() } as Record<string, any>));
+        setTenantSubscriptions(tenants.filter(t => t.subscription && (t.subscription.planId || t.subscription.status)));
+      } else {
+        console.error("Tenant Subscriptions Fetch Error:", tenantSubscriptionsRes.reason);
+      }
+      if (categoriesRes.status === 'fulfilled') {
+        setCategories(categoriesRes.value.docs.map(d => ({ id: d.id, ...d.data() })));
+      } else {
+        console.error("Categories Fetch Error:", categoriesRes.reason);
+        if ((categoriesRes.reason as { code?: string })?.code === 'permission-denied') {
+          toast.error("Categories are unavailable due to permissions.");
+        }
+      }
+      if (supportRes.status === 'fulfilled') {
+        setSupportTickets(supportRes.value.docs.map(d => ({ id: d.id, ...d.data() })));
+      } else {
+        console.error("Support Tickets Fetch Error:", supportRes.reason);
+        if ((supportRes.reason as { code?: string })?.code === 'permission-denied') {
+          toast.error("Support tickets are unavailable due to permissions.");
+        }
+      }
+      if (settingsRes.status === 'fulfilled' && settingsRes.value.exists()) {
+        setSettings(settingsRes.value.data() as any);
+      } else if (settingsRes.status === 'rejected') {
+        console.error("Settings Fetch Error:", settingsRes.reason);
       }
     };
-    fetchSettings();
+
+    void loadSecondaryAdminData();
 
     return () => {
+      active = false;
       unsubscribeMenu();
       if (unsubscribeOrders) unsubscribeOrders();
-      if (unsubscribeCoupons) unsubscribeCoupons();
-      if (unsubscribeReviews) unsubscribeReviews();
-      if (unsubscribeBanners) unsubscribeBanners();
-      if (unsubscribeCategories) unsubscribeCategories();
-      if (unsubscribeSupport) unsubscribeSupport();
-      if (unsubscribeSubscriptions) unsubscribeSubscriptions();
-      if (unsubscribeTenantSubscriptions) unsubscribeTenantSubscriptions();
     };
-  }, [userProfile, authLoading]);
+  }, [userProfile?.userId, userProfile?.role, authLoading]);
 
   const loadData = async () => {
     try {

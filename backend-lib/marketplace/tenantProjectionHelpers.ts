@@ -373,14 +373,19 @@ export function resolveDeliveryFeeForDisplay(
 }
 
 export function resolveKitchenDietaryFromMenuTypes(
-  menuTypes: readonly ('veg' | 'non-veg')[],
+  menuTypes: readonly ('veg' | 'non-veg' | 'unknown')[],
 ): KitchenDietaryProfile {
   if (menuTypes.length === 0) return 'unknown';
   const vegCount = menuTypes.filter((type) => type === 'veg').length;
-  const nonVegCount = menuTypes.length - vegCount;
-  if (nonVegCount === 0) return 'pure_veg';
-  if (vegCount === 0) return 'non_veg';
-  return 'veg_friendly';
+  const nonVegCount = menuTypes.filter((type) => type === 'non-veg').length;
+  const unknownCount = menuTypes.length - vegCount - nonVegCount;
+  if (nonVegCount > 0) {
+    return vegCount > 0 ? 'veg_friendly' : 'non_veg';
+  }
+  if (unknownCount > 0) {
+    return 'unknown';
+  }
+  return 'pure_veg';
 }
 
 export function kitchenDietaryToBadges(profile: KitchenDietaryProfile): Array<'veg' | 'pure_veg'> {

@@ -33,7 +33,8 @@ export class SarvamStreamingTtsProvider implements IStreamingTtsProvider {
     this.apiKey = options.apiKey.trim().replace(/^["']|["']$/g, '');
     this.baseUrl = (options.baseUrl || 'https://api.sarvam.ai').replace(/\/$/, '');
     this.model = normalizeTtsModel(options.model);
-    this.defaultVoice = (options.defaultVoice || 'aditya').replace(/^["']|["']$/g, '').trim();
+    const isV4 = this.model.startsWith('bulbul:v4');
+    this.defaultVoice = (options.defaultVoice || (isV4 ? 'aparna' : 'aditya')).replace(/^["']|["']$/g, '').trim();
   }
 
   public async *generateSpeechStream(request: TtsRequest, signal?: AbortSignal): AsyncIterable<Buffer> {

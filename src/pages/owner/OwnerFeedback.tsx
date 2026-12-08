@@ -8,6 +8,7 @@ import FounderBetaTrustBanner from '../../components/FounderBetaTrustBanner';
 import { submitOwnerFeedback } from '../../lib/ownerPortalApi';
 import { CONTACT_INFO } from '../../constants';
 import { useOwnerTenantId } from '../../hooks/useOwnerTenantId';
+import { OwnerDishRatingsPanel } from '../../components/owner/OwnerDishRatingsPanel';
 
 const OwnerFeedback: React.FC = () => {
   const { userProfile } = useAuth();
@@ -156,6 +157,7 @@ const OwnerFeedback: React.FC = () => {
           )}
         </div>
       </div>
+      <OwnerDishRatingsPanel tenantId={tenantId} />
     </div>
   );
 };

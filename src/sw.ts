@@ -99,13 +99,36 @@ registerRoute(
 
 registerRoute(
   ({ url, request }) =>
-    url.pathname.startsWith('/api/create-razorpay-order') ||
-    url.pathname.startsWith('/api/verify-razorpay-payment') ||
-    url.pathname.startsWith('/api/auth') ||
-    url.pathname.startsWith('/api/owner/') ||
-    url.pathname.includes('/checkout') ||
-    url.pathname.includes('/payment'),
-  new NetworkOnly(),
+    request.mode !== 'navigate' &&
+    (url.pathname.startsWith('/api/platform/') ||
+      url.pathname.startsWith('/api/create-razorpay-order') ||
+      url.pathname.startsWith('/api/verify-razorpay-payment') ||
+      url.pathname.startsWith('/api/auth') ||
+      url.pathname.startsWith('/api/owner/') ||
+      (url.pathname.startsWith('/api/') &&
+        (url.pathname.includes('/checkout') || url.pathname.includes('/payment')))),
+  new NetworkOnly({
+    plugins: [
+      {
+        handlerDidError: async () =>
+          new Response(
+            JSON.stringify({
+              ok: false,
+              success: false,
+              error: 'Network unavailable while contacting server.',
+              retryable: true,
+            }),
+            {
+              status: 503,
+              headers: {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store',
+              },
+            },
+          ),
+      },
+    ],
+  }),
 );
 
 registerRoute(
@@ -193,7 +216,16 @@ registerRoute(
       ]);
       return response;
     } catch {
-      return Response.error();
+      return new Response(
+        '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connection Unavailable</title></head><body style="background:#0c0c0c;color:#fff;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center"><div><h1 style="font-size:20px;margin:0 0 8px">Connection Unavailable</h1><p style="color:#9ca3af;font-size:14px;margin:0 0 16px">Unable to reach BhojanOS right now. Please check your connection and retry.</p><button onclick="location.reload()" style="background:#f97316;color:#fff;border:0;border-radius:10px;padding:10px 18px;font-weight:700;cursor:pointer">Retry</button></div></body></html>',
+        {
+          status: 503,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        },
+      );
     }
   })
 );

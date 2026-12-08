@@ -176,4 +176,40 @@ export function registerMarketplaceCustomerRoutes(
       res.status(500).json({ ok: false, error: { code: 'INTERNAL', message, retryable: true } });
     }
   });
+
+  app.delete(`${prefix}/notifications/unregister`, verifyFirebaseToken, async (req: any, res: Response) => {
+    try {
+      const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+      if (!token) {
+        return res.status(400).json({ ok: false, error: { code: 'INVALID', message: 'token is required' } });
+      }
+      const uid = req.user.uid;
+      await db.collection('users').doc(uid).set(
+        {
+          deviceTokens: fieldValue.arrayRemove(token),
+          fcmTokens: fieldValue.arrayRemove(token),
+          updatedAt: fieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+      const custSnap = await customerRef(db, uid).get();
+      const custData = custSnap.data();
+      if (custData && Array.isArray(custData.notificationTokens)) {
+        const filtered = custData.notificationTokens.filter(
+          (entry: any) => !entry || typeof entry.token !== 'string' || entry.token !== token,
+        );
+        await customerRef(db, uid).set(
+          {
+            notificationTokens: filtered,
+            updatedAt: fieldValue.serverTimestamp(),
+          },
+          { merge: true },
+        );
+      }
+      res.json({ ok: true, value: { unregistered: true } });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Failed to unregister notification token';
+      res.status(500).json({ ok: false, error: { code: 'INTERNAL', message, retryable: true } });
+    }
+  });
 }

@@ -1,0 +1,122 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  buildWebsiteLeadPayload,
+  createInitialSamvaadDraft,
+  deriveFeaturesForPainPoint,
+  evaluateWebsiteConsent,
+  getSamvaadCopy,
+  getStepPrompt,
+  normalizeIndianMobile,
+  SAMVAAD_LANGUAGES,
+} from '../../components/marketing/samvaadLeadFlow.js';
+
+describe('Samvaad Website Lead Conversion Flow', () => {
+  it('supports English, Telugu, Hindi, and Marathi prompts across the journey', () => {
+    assert.deepEqual(
+      SAMVAAD_LANGUAGES.map((l) => l.code),
+      ['en', 'te', 'hi', 'mr'],
+    );
+    for (const lang of ['en', 'te', 'hi', 'mr'] as const) {
+      const draft = createInitialSamvaadDraft(lang);
+      const copy = getSamvaadCopy(lang);
+      assert.ok(copy.widgetTitle.length > 0);
+      assert.ok(copy.askConsent.length > 0);
+      const prompt = getStepPrompt('explicit_consent', draft);
+      assert.equal(prompt.quickReplies?.length, 2);
+      assert.equal(prompt.quickReplies?.[0].value, 'GRANTED');
+      assert.equal(prompt.quickReplies?.[1].value, 'DECLINED');
+    }
+  });
+
+  it('normalizes valid Indian/E.164 mobile numbers and rejects invalid ones', () => {
+    assert.equal(normalizeIndianMobile('9876543210'), '+919876543210');
+    assert.equal(normalizeIndianMobile('+91 98765-43210'), '+919876543210');
+    assert.equal(normalizeIndianMobile('919876543210'), '+919876543210');
+    assert.equal(normalizeIndianMobile('12345'), null);
+    assert.equal(normalizeIndianMobile('5876543210'), null);
+  });
+
+  it('evaluates explicit consent accurately across languages', () => {
+    assert.equal(evaluateWebsiteConsent('Yes, I agree'), 'GRANTED');
+    assert.equal(evaluateWebsiteConsent('అవును, సంప్రదించవచ్చు'), 'GRANTED');
+    assert.equal(evaluateWebsiteConsent('हाँ, संपर्क करें'), 'GRANTED');
+    assert.equal(evaluateWebsiteConsent('होय, संपर्क करा'), 'GRANTED');
+
+    assert.equal(evaluateWebsiteConsent('No, do not contact me'), 'DECLINED');
+    assert.equal(evaluateWebsiteConsent('వద్దు'), 'DECLINED');
+    assert.equal(evaluateWebsiteConsent('नहीं'), 'DECLINED');
+    assert.equal(evaluateWebsiteConsent('नाही'), 'DECLINED');
+    assert.equal(evaluateWebsiteConsent('maybe later'), 'DECLINED');
+  });
+
+  it('builds valid lead payload only when consent is GRANTED and throws when declined', () => {
+    const draft = createInitialSamvaadDraft('te');
+    draft.customerName = 'Ramesh';
+    draft.businessName = 'Spice Hub';
+    draft.businessType = 'Cloud Kitchen';
+    draft.city = 'Hyderabad';
+    draft.outletCount = 3;
+    draft.primaryPainPoint = 'High aggregator commissions';
+    draft.interestedFeatures = deriveFeaturesForPainPoint(draft.primaryPainPoint);
+    draft.mobileNumber = '9876543210';
+    draft.preferredContactTime = 'Morning (10am-1pm)';
+
+    draft.contactConsent = 'DECLINED';
+    assert.throws(() => buildWebsiteLeadPayload(draft), /Explicit contact consent is required/);
+
+    draft.contactConsent = 'GRANTED';
+    const payload = buildWebsiteLeadPayload(draft);
+    assert.equal(payload.source, 'bhojanos_website');
+    assert.equal(payload.contactConsent, 'GRANTED');
+    assert.equal(payload.mobileNumber, '+919876543210');
+    assert.equal(payload.leadTemperature, 'HOT');
+    assert.equal(payload.language, 'te');
+    assert.ok(payload.interestedFeatures.length > 0);
+  });
+
+  it('ensures SamvaadSalesAssistant is mounted in MarketingApp without auto-activating mic or exposing API key', () => {
+    const root = path.resolve(process.cwd());
+    const marketingApp = fs.readFileSync(path.join(root, 'src/MarketingApp.tsx'), 'utf8');
+    const widget = fs.readFileSync(
+      path.join(root, 'src/components/marketing/SamvaadSalesAssistant.tsx'),
+      'utf8',
+    );
+    const superAdmin = fs.readFileSync(
+      path.join(root, 'src/pages/BhojanOSSuperAdmin.tsx'),
+      'utf8',
+    );
+    const leadsPanel = fs.readFileSync(
+      path.join(root, 'src/components/admin/SuperAdminLeadsPanel.tsx'),
+      'utf8',
+    );
+
+    assert.match(marketingApp, /SamvaadSalesAssistant/);
+    assert.match(marketingApp, /MarketingAssistantRoot/);
+
+    // Official Sarvam Web SDK integration without browser-native speech engine or API secret exposure
+    assert.match(widget, /from 'sarvam-conv-ai-sdk\/browser'/);
+    assert.match(widget, /ConversationAgent/);
+    assert.match(widget, /BrowserAudioInterface/);
+    assert.match(widget, /InteractionType\.CALL/);
+    assert.match(widget, /apiKey:\s*''/);
+    assert.match(widget, /getSarvamAppRuntimeProxyBaseUrl/);
+    assert.match(widget, /getInteractionId\(\)/);
+    assert.doesNotMatch(widget, /SpeechRecognition|webkitSpeechRecognition|speechSynthesis/);
+    assert.doesNotMatch(widget, /BHOJANOS_LEAD_API_KEY|SARVAM_VOICE_AGENTS_API_KEY|x-bhojanos-lead-key/);
+    // Voice session only starts on user click, and consent must be GRANTED before submitting lead
+    assert.match(widget, /onClick=\{handleOpen\}/);
+    assert.match(widget, /if \(finalDraft\.contactConsent !== 'GRANTED'\)/);
+
+    // Command Center single-source-of-truth wiring + confirmed outbound callback UI
+    assert.match(superAdmin, /SuperAdminLeadsPanel/);
+    assert.match(superAdmin, /updatePlatformLead/);
+    assert.match(superAdmin, /triggerLeadOutboundCall/);
+    assert.match(leadsPanel, /DEMO_SCHEDULED/);
+    assert.match(leadsPanel, /CONVERTED/);
+    assert.match(leadsPanel, /Confirm & Call Now/);
+    assert.match(leadsPanel, /Outbound Attempt ID/);
+  });
+});

@@ -17,6 +17,7 @@ import {
   type VariantKind,
 } from '@bhojan/marketplace-contracts';
 import { parseTenantMarketplace, type TenantMarketplaceProjection } from '../domain/tenant-marketplace.js';
+import { computePublicDishBadge } from './dishRatingsService.js';
 
 const V = CONTRACT_SCHEMA_VERSION;
 
@@ -82,6 +83,7 @@ export interface FirestoreMenuItemRecord {
   readonly nutritionSummary?: string;
   readonly allergenSummary?: string;
   readonly displayOrder?: number;
+  readonly ratingSummary?: Record<string, unknown>;
 }
 
 export interface FirestoreTenantRecord {
@@ -276,6 +278,15 @@ export function mapMenuItemToFoodDTO(
     },
     availability: availability(item.isAvailable),
     labels: mapLabels(item.labels),
+    ...((): Record<string, unknown> => {
+      const badge = computePublicDishBadge(item.ratingSummary);
+      return {
+        ...(badge.averageRating !== undefined
+          ? { averageRating: badge.averageRating, verifiedRatingCount: badge.verifiedRatingCount }
+          : {}),
+        ...(badge.highlyReordered ? { highlyReordered: true } : {}),
+      };
+    })(),
     offer,
     variants: mapVariants(item),
     addonGroups: mapAddonGroups(item),

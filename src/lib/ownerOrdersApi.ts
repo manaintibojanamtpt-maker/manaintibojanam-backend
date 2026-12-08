@@ -101,3 +101,36 @@ export async function updateOwnerOrderDelivery(
     },
   );
 }
+
+export interface OwnerDishRatingSummaryItem {
+  dishId: string;
+  dishName: string;
+  averageRating: number;
+  verifiedRatingCount: number;
+  distinctRaterCount: number;
+  repeatCustomerCount: number;
+  completedOrderCount: number;
+  publicRatingVisible: boolean;
+  highlyReordered: boolean;
+  recentFeedback: Array<{
+    rating: number;
+    reviewText?: string | null;
+    submittedAt?: string | null;
+  }>;
+}
+
+export interface OwnerDishRatingsResponse {
+  success: boolean;
+  tenantId: string;
+  minDistinctRatingsForPublic: number;
+  dishes: OwnerDishRatingSummaryItem[];
+}
+
+export async function fetchOwnerDishRatings(
+  tenantId: string,
+): Promise<OwnerDishRatingsResponse> {
+  return ownerApiRequest<OwnerDishRatingsResponse>(
+    'GET',
+    `/api/owner/dish-ratings?tenantId=${encodeURIComponent(tenantId)}`,
+  );
+}

@@ -12,6 +12,10 @@ import {
   type CanonicalDietaryClassification,
   type KitchenDietaryProfile,
 } from './tenantProjectionHelpers.js';
+import {
+  loadMenuDietaryTypes,
+  type DishDietaryRawClassification,
+} from './menuDietaryLoader.js';
 import { isConsumerListedTenant, isMarketplaceVisibleTenant } from './marketplaceVisibility.js';
 import {
   isWithinConsumerDiscoveryRadius,
@@ -185,7 +189,7 @@ export function projectRestaurantPublic(
   tenant: FirestoreTenantRecord,
   raw: Record<string, unknown>,
   coords: { lat: number; lng: number },
-  menuTypes?: readonly ('veg' | 'non-veg')[],
+  menuTypes?: readonly DishDietaryRawClassification[],
   promoCoupons: readonly PublicPromoCoupon[] = [],
 ): RestaurantPublic {
   const mp = tenant.marketplace;
@@ -394,15 +398,26 @@ async function loadMarketplaceRestaurantsFromProfiles(
 
   const tenantRefs = profiles.map((entry) => db.collection('tenants').doc(entry.tenantId));
   const tenantDocs = await db.getAll(...tenantRefs);
-  const tenantIds = tenantDocs.filter((doc) => doc.exists).map((doc) => doc.id);
-  const couponsByTenant = await loadActivePublicCouponsByTenantIds(db, tenantIds);
+  const visibleTenants = tenantDocs.filter(
+    (doc) => doc.exists && isConsumerListedTenant(doc.data() as Record<string, unknown>, doc.id),
+  );
+  const tenantIds = visibleTenants.map((doc) => doc.id);
+  const [couponsByTenant, menuTypesEntries] = await Promise.all([
+    loadActivePublicCouponsByTenantIds(db, tenantIds),
+    Promise.all(
+      visibleTenants.map(async (doc) => {
+        const tenant = parseFirestoreTenant(doc.id, doc.data() as Record<string, unknown>);
+        const types = await loadMenuDietaryTypes(db, doc.id, tenant.slug).catch(() => []);
+        return [doc.id, types] as const;
+      }),
+    ),
+  ]);
+  const menuTypesByTenant = new Map<string, readonly DishDietaryRawClassification[]>(menuTypesEntries);
   const restaurants: RestaurantPublic[] = [];
   let poolSyncRevision: string | undefined;
 
-  for (const tenantDoc of tenantDocs) {
-    if (!tenantDoc.exists) continue;
+  for (const tenantDoc of visibleTenants) {
     const raw = tenantDoc.data() as Record<string, unknown>;
-    if (!isConsumerListedTenant(raw, tenantDoc.id)) continue;
     poolSyncRevision = mergeSyncRevisions(
       poolSyncRevision,
       extractTenantSyncRevision(raw),
@@ -414,7 +429,7 @@ async function loadMarketplaceRestaurantsFromProfiles(
         tenant,
         raw,
         coords,
-        undefined,
+        menuTypesByTenant.get(tenantDoc.id),
         couponsByTenant.get(tenantDoc.id) ?? [],
       ),
     );
@@ -433,24 +448,36 @@ async function loadMarketplaceRestaurantsFromTenantsScan(
   ]);
 
   const seen = new Set<string>();
-  const tenantIds: string[] = [];
+  const visibleDocs: QueryDocumentSnapshot[] = [];
   const restaurants: RestaurantPublic[] = [];
   let poolSyncRevision: string | undefined;
 
   const ingest = (doc: QueryDocumentSnapshot) => {
     if (seen.has(doc.id)) return;
     seen.add(doc.id);
-    tenantIds.push(doc.id);
+    const raw = doc.data() as Record<string, unknown>;
+    if (!isConsumerListedTenant(raw, doc.id)) return;
+    visibleDocs.push(doc);
   };
 
   for (const doc of publishedSnap.docs) ingest(doc);
   for (const doc of liveSnap.docs) ingest(doc);
 
-  const couponsByTenant = await loadActivePublicCouponsByTenantIds(db, tenantIds);
+  const tenantIds = visibleDocs.map((doc) => doc.id);
+  const [couponsByTenant, menuTypesEntries] = await Promise.all([
+    loadActivePublicCouponsByTenantIds(db, tenantIds),
+    Promise.all(
+      visibleDocs.map(async (doc) => {
+        const tenant = parseFirestoreTenant(doc.id, doc.data() as Record<string, unknown>);
+        const types = await loadMenuDietaryTypes(db, doc.id, tenant.slug).catch(() => []);
+        return [doc.id, types] as const;
+      }),
+    ),
+  ]);
+  const menuTypesByTenant = new Map<string, readonly DishDietaryRawClassification[]>(menuTypesEntries);
 
-  const pushRestaurant = (doc: QueryDocumentSnapshot) => {
+  for (const doc of visibleDocs) {
     const raw = doc.data() as Record<string, unknown>;
-    if (!isConsumerListedTenant(raw, doc.id)) return;
     poolSyncRevision = mergeSyncRevisions(poolSyncRevision, extractTenantSyncRevision(raw));
     const tenant = parseFirestoreTenant(doc.id, raw);
     restaurants.push(
@@ -458,14 +485,11 @@ async function loadMarketplaceRestaurantsFromTenantsScan(
         tenant,
         raw,
         coords,
-        undefined,
+        menuTypesByTenant.get(doc.id),
         couponsByTenant.get(doc.id) ?? [],
       ),
     );
-  };
-
-  for (const doc of publishedSnap.docs) pushRestaurant(doc);
-  for (const doc of liveSnap.docs) pushRestaurant(doc);
+  }
 
   return { restaurants, poolSyncRevision };
 }

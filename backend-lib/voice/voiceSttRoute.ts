@@ -1,5 +1,14 @@
 import { Router } from 'express';
-import type { ISttProvider, SttResult } from './providers/types.js';
+import type { ISttProvider, SaarasSttMode, SttResult } from './providers/types.js';
+
+const VALID_SAARAS_MODES = new Set<SaarasSttMode>([
+  'transcribe',
+  'translate',
+  'verbatim',
+  'translit',
+  'codemix',
+]);
+const MAX_SYNC_STT_BYTES = 10 * 1024 * 1024; // 10 MB cap for synchronous REST clips
 import { SarvamSttProvider } from './providers/sarvamSttProvider.js';
 import { readVoiceConfig } from './voiceConfig.js';
 import { VoiceProviderError } from './providers/types.js';
@@ -51,6 +60,7 @@ export function createVoiceSttRoute(options: VoiceSttRouteOptions = {}): Router 
       let restaurantIdOrSlug: string | undefined;
       let withTimestamps = false;
       let inputAudioCodec: string | undefined;
+      let rawMode: unknown;
 
       if (Buffer.isBuffer(req.body)) {
         audioBuffer = req.body;
@@ -60,6 +70,7 @@ export function createVoiceSttRoute(options: VoiceSttRouteOptions = {}): Router 
         restaurantIdOrSlug = (req.query.restaurantId as string) || (req.query.restaurantSlug as string) || (req.headers['x-restaurant-id'] as string);
         withTimestamps = req.query.with_timestamps === 'true' || req.query.withTimestamps === 'true';
         inputAudioCodec = (req.query.input_audio_codec as string) || (req.headers['x-audio-codec'] as string);
+        rawMode = req.query.mode;
       } else if (req.body && typeof req.body === 'object') {
         const {
           audioBase64,
@@ -97,6 +108,7 @@ export function createVoiceSttRoute(options: VoiceSttRouteOptions = {}): Router 
         restaurantIdOrSlug = restaurantId ?? restaurantSlug ?? req.query.restaurantId ?? req.query.restaurantSlug;
         withTimestamps = bodyWithTimestamps === true || with_timestamps === true || req.query.with_timestamps === 'true';
         inputAudioCodec = bodyInputAudioCodec || input_audio_codec || req.query.input_audio_codec;
+        rawMode = req.body.mode ?? req.query.mode;
       }
 
       if (!audioBuffer || audioBuffer.length === 0) {
@@ -106,6 +118,24 @@ export function createVoiceSttRoute(options: VoiceSttRouteOptions = {}): Router 
           code: 'STT_INVALID_AUDIO',
         });
       }
+
+      if (audioBuffer.length > MAX_SYNC_STT_BYTES) {
+        return res.status(413).json({
+          success: false,
+          error: 'Audio clip exceeds 10 MB limit for synchronous STT; use WebSocket streaming for long audio.',
+          code: 'STT_INVALID_AUDIO',
+        });
+      }
+
+      const modeCandidate = typeof rawMode === 'string' ? rawMode.trim().toLowerCase() : '';
+      if (modeCandidate && !VALID_SAARAS_MODES.has(modeCandidate as SaarasSttMode)) {
+        return res.status(400).json({
+          success: false,
+          error: `Unsupported Saaras v4 mode "${modeCandidate}". Allowed: transcribe, translate, verbatim, translit, codemix.`,
+          code: 'STT_INVALID_AUDIO',
+        });
+      }
+      const mode = modeCandidate ? (modeCandidate as SaarasSttMode) : undefined;
 
       // Collect keyterms from caller + active restaurant dishes
       const userKeyterms = sanitizeKeyterms(rawKeyterms);
@@ -138,6 +168,7 @@ export function createVoiceSttRoute(options: VoiceSttRouteOptions = {}): Router 
             audioBuffer,
             mimeType,
             language,
+            mode,
             prompt,
             keyterms: combinedKeyterms.length > 0 ? combinedKeyterms : undefined,
             withTimestamps,
@@ -159,6 +190,7 @@ export function createVoiceSttRoute(options: VoiceSttRouteOptions = {}): Router 
         isFinal: result.isFinal,
         provider: result.provider,
         model: 'saaras:v4',
+        mode: mode ?? 'transcribe',
         requestId: result.requestId,
         timestamps: result.timestamps,
         keytermsUsedCount: combinedKeyterms.length,

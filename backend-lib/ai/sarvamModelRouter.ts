@@ -139,19 +139,43 @@ export const SARVAM_MODEL_REGISTRY: Record<string, SarvamModelDefinition> = {
   },
 };
 
+export interface SarvamToolCall {
+  readonly id: string;
+  readonly type: 'function';
+  readonly function: {
+    readonly name: string;
+    readonly arguments: string;
+  };
+}
+
+export interface SarvamToolDefinition {
+  readonly type: 'function';
+  readonly function: {
+    readonly name: string;
+    readonly description: string;
+    readonly parameters: Record<string, unknown>;
+  };
+}
+
 export interface ChatMessage {
-  readonly role: 'system' | 'user' | 'assistant';
-  readonly content: string;
+  readonly role: 'system' | 'user' | 'assistant' | 'tool';
+  readonly content: string | null;
+  readonly tool_calls?: readonly SarvamToolCall[];
+  readonly tool_call_id?: string;
+  readonly name?: string;
 }
 
 export interface ChatCompletionRequest {
   readonly role?: SarvamModelRole;
   readonly model?: string;
   readonly messages: readonly ChatMessage[];
+  readonly tools?: readonly SarvamToolDefinition[];
+  readonly toolChoice?: 'auto' | 'none' | 'required';
   readonly temperature?: number;
   readonly maxTokens?: number;
   readonly tenantId?: string;
   readonly customerId?: string;
+  readonly strictLive?: boolean;
 }
 
 export interface ChatCompletionResponse {
@@ -281,6 +305,9 @@ export class SarvamModelRouter {
 
     // Safe simulation mode if no API key is provided
     if (!this.apiKey) {
+      if (request.strictLive) {
+        throw new Error('SARVAM_API_KEY is not configured');
+      }
       return this.executeSimulationResponse(request, effectiveRole, effectiveModel, modelDef, startMs);
     }
 
@@ -304,18 +331,22 @@ export class SarvamModelRouter {
         const rootUrl = this.baseUrl.replace(/\/v[12]$/, '');
         const endpoint = `${rootUrl}/${modelDef.endpointVersion}/chat/completions`;
 
-        // Reasoning headroom: sarvam-105b consumes hidden reasoning tokens against max_tokens
+        // Reasoning headroom: sarvam-105b and glm5.3 reasoning models consume hidden reasoning tokens against max_tokens
         let requestedMaxTokens = request.maxTokens ?? 1024;
-        if (effectiveModel === 'sarvam-105b' && requestedMaxTokens < 300) {
+        if ((effectiveModel === 'sarvam-105b' || effectiveModel.startsWith('glm5.3')) && requestedMaxTokens < 300) {
           requestedMaxTokens = 300;
         }
 
-        const payload = {
+        const payload: Record<string, unknown> = {
           model: effectiveModel,
           messages: request.messages,
           temperature: request.temperature ?? 0.3,
           max_tokens: Math.min(requestedMaxTokens, modelDef.maxOutputTokens),
         };
+        if (request.tools && request.tools.length > 0) {
+          payload.tools = request.tools;
+          payload.tool_choice = request.toolChoice ?? 'auto';
+        }
 
         const response = await fetch(endpoint, {
           method: 'POST',
@@ -336,7 +367,17 @@ export class SarvamModelRouter {
 
         if (!response.ok) {
           const errorBody = await response.text();
-          throw new Error(`Sarvam Token Factory API error ${response.status}: ${errorBody}`);
+          const nonRetryable =
+            response.status === 400 ||
+            response.status === 401 ||
+            response.status === 403 ||
+            response.status === 404 ||
+            response.status === 422;
+          const apiErr = Object.assign(
+            new Error(`Sarvam Token Factory API error ${response.status}: ${errorBody}`),
+            { nonRetryable },
+          );
+          throw apiErr;
         }
 
         const data = await response.json();
@@ -360,13 +401,19 @@ export class SarvamModelRouter {
         };
         usageRecords.push(record);
 
+        const rawChoiceMsg = data.choices?.[0]?.message;
+        const toolCalls: SarvamToolCall[] | undefined = Array.isArray(rawChoiceMsg?.tool_calls)
+          ? rawChoiceMsg.tool_calls
+          : undefined;
+
         return {
           id: data.id || `stf-${Date.now()}`,
           model: effectiveModel,
           role: effectiveRole,
           message: {
             role: 'assistant',
-            content: data.choices?.[0]?.message?.content || '',
+            content: rawChoiceMsg?.content ?? (toolCalls ? null : ''),
+            ...(toolCalls ? { tool_calls: toolCalls } : {}),
           },
           usage: {
             inputTokens,
@@ -381,10 +428,16 @@ export class SarvamModelRouter {
       } catch (err: any) {
         lastError = err;
         logger.warn({ message: 'Sarvam Token Factory attempt failed', attempt, error: err.message });
+        if (err?.nonRetryable) {
+          break;
+        }
       }
     }
 
     // Fallback if all attempts failed
+    if (request.strictLive) {
+      throw lastError ?? new Error('Sarvam Token Factory request failed');
+    }
     logger.error({ message: 'Sarvam Token Factory failed all attempts, invoking safe fallback', error: lastError?.message });
     return this.executeSimulationResponse(request, effectiveRole, effectiveModel, modelDef, startMs, retryCount);
   }

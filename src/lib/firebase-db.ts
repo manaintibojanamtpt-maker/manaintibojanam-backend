@@ -1,6 +1,7 @@
 import {
   getFirestore,
   initializeFirestore,
+  connectFirestoreEmulator,
   Firestore,
   enableNetwork,
   getDoc as firebaseGetDoc,
@@ -66,6 +67,13 @@ export function getDb(): Firestore {
 
   if (!_dbInstance) {
     _dbInstance = createDbInstance();
+    if (import.meta.env.DEV && import.meta.env.VITE_FIRESTORE_EMULATOR_HOST) {
+      const [host, portStr] = String(import.meta.env.VITE_FIRESTORE_EMULATOR_HOST).split(':');
+      const port = Number(portStr || 8185);
+      if (host && Number.isFinite(port)) {
+        connectFirestoreEmulator(_dbInstance, host, port);
+      }
+    }
     if (typeof window !== 'undefined') {
       window.__bhojanos_firestore_db__ = _dbInstance;
     }

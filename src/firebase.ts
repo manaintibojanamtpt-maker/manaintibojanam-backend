@@ -1,11 +1,16 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, setPersistence, browserLocalPersistence } from 'firebase/auth';
+import { getAuth, setPersistence, browserLocalPersistence, connectAuthEmulator } from 'firebase/auth';
 import { getFirebaseClientConfig } from './config/firebaseClientConfig';
 
 const firebaseConfig = getFirebaseClientConfig();
 
 export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
+
+if (import.meta.env.DEV && import.meta.env.VITE_AUTH_EMULATOR_HOST) {
+  const host = String(import.meta.env.VITE_AUTH_EMULATOR_HOST).replace(/^https?:\/\//, '');
+  connectAuthEmulator(auth, `http://${host}`, { disableWarnings: true });
+}
 
 let authPersistenceReady: Promise<void> | null =
   typeof window !== 'undefined'

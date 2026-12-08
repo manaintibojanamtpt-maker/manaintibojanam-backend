@@ -45,10 +45,18 @@ export class VoiceProviderError extends Error {
   }
 }
 
+export type SaarasSttMode =
+  | 'transcribe'
+  | 'translate'
+  | 'verbatim'
+  | 'translit'
+  | 'codemix';
+
 export interface SttRequest {
   readonly audioBuffer: Buffer;
   readonly mimeType?: string;
   readonly language?: string;
+  readonly mode?: SaarasSttMode;
   readonly prompt?: string;
   readonly withDiarization?: boolean;
   readonly keyterms?: readonly string[];

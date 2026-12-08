@@ -71,6 +71,20 @@ import {
 } from "./backend-lib/guestOrderToken";
 import { registerLocationRoutes } from "./backend-lib/location/registerLocationRoutes.js";
 import { registerMarketplaceRoutes } from "./backend-lib/marketplace/marketplaceRoutes";
+import {
+  createSuperadminDataCache,
+  loadSuperadminPlatformData,
+} from "./backend-lib/marketplace/platformSuperadminDataService.js";
+import {
+  createOwnerRegistryCache,
+  loadOwnerRegistryData,
+} from "./backend-lib/marketplace/ownerRegistryService.js";
+import { registerBhojanosLeadRoutes } from "./backend-lib/marketplace/bhojanosLeadRoutes.js";
+import { registerSarvamVoiceAgentRoutes } from "./backend-lib/marketplace/sarvamVoiceAgentRoutes.js";
+import {
+  createQuotaBackoffTracker,
+  isFirestoreQuotaError,
+} from "./backend-lib/shared/firestoreQuotaBackoff.js";
 import { registerMarketplaceReferralRoutes } from "./backend-lib/marketplace/marketplaceReferralRoutes.js";
 import { registerOwnerStorefrontRoutes } from "./backend-lib/marketplace/ownerStorefrontRoutes";
 import { registerOwnerStorefrontMediaRoutes } from "./backend-lib/marketplace/ownerStorefrontMediaRoutes";
@@ -78,6 +92,14 @@ import { registerOwnerCouponsRoutes } from "./backend-lib/marketplace/ownerCoupo
 import { couponBelongsToTenant } from "./backend-lib/marketplace/projectPublicCoupons.js";
 import { registerOwnerOrdersRoutes } from "./backend-lib/marketplace/ownerOrdersRoutes.js";
 import { registerOrderCommandRoutes } from "./backend-lib/orders/registerOrderCommandRoutes.js";
+import {
+  buildFeedbackPushNotification,
+  canonicalNotificationStatusKey,
+  recordOrderNotificationSent,
+  shouldSendOrderStatusNotification,
+  shouldSendPostDeliveryFeedbackNotification,
+} from "./backend-lib/orders/orderNotificationTriggers.js";
+import { recordCompletedOrderDishReorders } from "./backend-lib/marketplace/dishRatingsService.js";
 import { registerPricingReviewRoutes } from "./backend-lib/orders/registerPricingReviewRoutes.js";
 import { registerSupervisorRoutes } from "./backend-lib/orders/registerSupervisorRoutes.js";
 import { registerBusinessDayRoutes } from "./backend-lib/orders/registerBusinessDayRoutes.js";
@@ -120,7 +142,8 @@ import { registerVoiceAgentToolsRoutes } from "./backend-lib/voice/voiceAgentToo
 import { createServer } from "http";
 import { createVoiceTtsRoute } from "./backend-lib/api/routes/voiceTtsRoute.js";
 import { createVoiceSttRoute } from "./backend-lib/voice/voiceSttRoute.js";
-import { createLiveKitTokenRoute } from "./backend-lib/voice/livekitTokenRoute.js";
+import { createAparnaVoiceRoute } from "./backend-lib/voice/aparnaVoiceRoute.js";
+import { shouldBypassTenantValidation } from "./backend-lib/shared/tenantBypassPolicy.js";
 import { registerBhojanOsVoiceRoutes } from "./backend-lib/voice/bhojanOsVoiceRoutes.js";
 import { setupVoiceGatewayWebSocket } from "./backend-lib/voice/voiceGatewayWs.js";
 import { processVoiceAssistantTurn } from "./backend-lib/voice/voiceTurnProcessor.js";
@@ -170,29 +193,16 @@ const logger = winston.createLogger({
 });
 
 // Firestore quota circuit breaker (must be early — used by incident logging + middleware)
-const isFirestoreQuotaError = (err: any) => {
-  const msg = String(err?.message || err?.code || "").toLowerCase();
-  return err?.code === 8 || msg.includes("quota exceeded") || msg.includes("resource_exhausted");
-};
+const serverQuotaTracker = createQuotaBackoffTracker({
+  log: (level, message, meta) => {
+    if (level === "info") logger.info({ message, ...meta });
+    else if (level === "warn") logger.warn({ message, ...meta });
+    else logger.error({ message, ...meta });
+  },
+});
 
-let firestoreQuotaBackoffUntil = 0;
-let lastQuotaWarnAt = 0;
-
-const noteFirestoreQuotaExceeded = (source: string) => {
-  const backoffMs = Number(process.env.FIRESTORE_QUOTA_BACKOFF_MS || 15 * 60 * 1000);
-  firestoreQuotaBackoffUntil = Date.now() + backoffMs;
-  const now = Date.now();
-  if (now - lastQuotaWarnAt > 60_000) {
-    lastQuotaWarnAt = now;
-    logger.warn({
-      message: "Firestore quota exceeded — pausing non-critical Firestore traffic",
-      source,
-      backoffMinutes: Math.round(backoffMs / 60_000),
-    });
-  }
-};
-
-const isFirestoreBackedOff = () => Date.now() < firestoreQuotaBackoffUntil;
+const noteFirestoreQuotaExceeded = (source: string) => serverQuotaTracker.noteQuotaExceeded(source);
+const isFirestoreBackedOff = () => serverQuotaTracker.isBackedOff();
 
 let _incidentRepo: IncidentRepository | undefined;
 
@@ -1515,6 +1525,9 @@ app.post(
 
 registerOwnerStorefrontMediaRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, FieldValue);
 
+// Voice routes accept up to 15 MB JSON payloads for base64 WAV audio clips (10 MB decoded cap).
+app.use('/api/voice', bodyParser.json({ limit: '15mb' }));
+
 app.use(
   bodyParser.json({
     verify: (req: any, _res, buf) => {
@@ -1540,43 +1553,6 @@ const tenantCache: Record<string, { exists: boolean; status?: string; expiresAt:
 const tenantLookupInflight = new Map<string, Promise<{ exists: boolean; status?: string }>>();
 let lastTenantValidationErrorLogAt = 0;
 const TENANT_CACHE_MS = Number(process.env.TENANT_CACHE_MS || 10 * 60 * 1000);
-
-const shouldBypassTenantValidation = (path: string, method = "GET") => {
-  const isSafeRead = method === "GET" || method === "HEAD";
-  const isMarketplaceCatalogRead =
-    isSafeRead && (
-      path.startsWith("/api/marketplace/restaurants/") ||
-      path.startsWith("/api/marketplace/discovery") ||
-      path.startsWith("/api/marketplace/discover") ||
-      path.startsWith("/api/marketplace/search") ||
-      path.startsWith("/api/marketplace/health") ||
-      path.startsWith("/api/marketplace/sync/")
-    );
-  const isMarketplaceCustomerRoute =
-    path.startsWith("/api/marketplace/checkout/") ||
-    path.startsWith("/api/marketplace/orders");
-
-  return (
-    path.startsWith("/api/health") ||
-    path.startsWith("/api/server-time") ||
-    path.startsWith("/api/env-debug") ||
-    path.startsWith("/api/firestore-") ||
-    path.startsWith("/api/cron/") ||
-    path.startsWith("/api/admin/") ||
-    path.startsWith("/api/webhooks/") ||
-    path.startsWith("/api/monitoring/") ||
-    path.startsWith("/api/client-errors") ||
-    path.startsWith("/api/client-config") ||
-    path.startsWith("/api/notifications/") ||
-    path.startsWith("/api/owner/") ||
-    path.startsWith("/api/platform/") ||
-    path.startsWith("/api/auth/") ||
-    isMarketplaceCatalogRead ||
-    isMarketplaceCustomerRoute ||
-    path.startsWith("/api/ai/") ||
-    path.startsWith("/api/voice-agent/tools/")
-  );
-};
 
 const loadTenantRecord = async (tenantId: string) => {
   if (tenantLookupInflight.has(tenantId)) {
@@ -1715,8 +1691,8 @@ app.get("/api/health", async (req, res) => {
     },
     firestore: {
       backedOff: isFirestoreBackedOff(),
-      backoffUntil: firestoreQuotaBackoffUntil > Date.now()
-        ? new Date(firestoreQuotaBackoffUntil).toISOString()
+      backoffUntil: serverQuotaTracker.getBackoffUntil() > Date.now()
+        ? new Date(serverQuotaTracker.getBackoffUntil()).toISOString()
         : null,
       projectId,
     },
@@ -2510,6 +2486,17 @@ async function sendPushNotificationToUser(userId: string, title: string, body: s
         deviceTokens: FieldValue.arrayRemove(...invalidTokens),
         fcmTokens: FieldValue.arrayRemove(...invalidTokens)
       }, { merge: true });
+      const custData = customerDoc.data();
+      if (custData && Array.isArray(custData.notificationTokens)) {
+        const invalidSet = new Set(invalidTokens);
+        const filtered = custData.notificationTokens.filter(
+          (entry: any) => !entry || typeof entry.token !== "string" || !invalidSet.has(entry.token),
+        );
+        await db.collection("customers").doc(userId).set({
+          notificationTokens: filtered,
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true }).catch(() => undefined);
+      }
     }
 
     console.log(`Push notification result for ${userId}: ${response.successCount}/${tokens.length} sent.`);
@@ -2800,17 +2787,38 @@ async function notifyCustomer(order: any, status: string) {
     );
   }
 
+  const orderId = String(order.id || order.orderId || "").trim();
+  const canonicalPushKey = canonicalNotificationStatusKey(status);
+  const sendStatusPush = shouldSendOrderStatusNotification(order, status);
+  const sendFeedbackPush = shouldSendPostDeliveryFeedbackNotification(order, status);
+
+  if (sendFeedbackPush && orderId) {
+    void recordCompletedOrderDishReorders(db, orderId, order).catch(() => undefined);
+  }
+
   if (order.userId) {
-    const push = buildOrderNotification(order, status);
-    const orderId = String(order.id || order.orderId || "").trim();
-    const nativePath = orderId ? `/orders/${encodeURIComponent(orderId)}/track` : "/orders";
-    await sendPushNotificationToUser(order.userId, push.title, push.body, {
-      orderId,
-      status: String(status || ""),
-      type: "order_status_update",
-      url: trackingLink,
-      path: nativePath,
-    });
+    const nativePath = orderId ? `/tracking/${encodeURIComponent(orderId)}` : "/orders";
+    if (sendStatusPush) {
+      const push = buildOrderNotification(order, status);
+      await sendPushNotificationToUser(order.userId, push.title, push.body, {
+        orderId,
+        status: String(status || ""),
+        type: "order_status_update",
+        url: trackingLink,
+        path: nativePath,
+      });
+    }
+    if (sendFeedbackPush) {
+      const feedbackPush = buildFeedbackPushNotification({ ...order, id: orderId });
+      await sendPushNotificationToUser(order.userId, feedbackPush.title, feedbackPush.body, {
+        ...feedbackPush.data,
+        url: trackingLink,
+      });
+    }
+  }
+
+  if (orderId && (sendStatusPush || sendFeedbackPush)) {
+    await recordOrderNotificationSent(db, FieldValue, orderId, canonicalPushKey, sendFeedbackPush);
   }
 }
 
@@ -3582,8 +3590,32 @@ registerMarketplaceRoutes(app, db, {
   verifyFirebaseToken,
   sendWhatsAppNotification,
   notifyCustomer,
+  quotaTracker: serverQuotaTracker,
+  log: (level, message, meta) => {
+    if (level === "info") logger.info({ message, ...meta });
+    else if (level === "warn") logger.warn({ message, ...meta });
+    else logger.error({ message, ...meta });
+  },
 });
 registerMarketplaceReferralRoutes(app, db, FieldValue, verifyFirebaseToken);
+registerBhojanosLeadRoutes(app, db, {
+  fieldValue: FieldValue,
+  requireSuperadmin,
+  log: (level, message, meta) => {
+    if (level === "info") logger.info({ message, ...meta });
+    else if (level === "warn") logger.warn({ message, ...meta });
+    else logger.error({ message, ...meta });
+  },
+});
+registerSarvamVoiceAgentRoutes(app, db, {
+  fieldValue: FieldValue,
+  requireSuperadmin,
+  log: (level, message, meta) => {
+    if (level === "info") logger.info({ message, ...meta });
+    else if (level === "warn") logger.warn({ message, ...meta });
+    else logger.error({ message, ...meta });
+  },
+});
 registerOwnerStorefrontRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, FieldValue);
 registerOwnerCouponsRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, FieldValue);
 registerOwnerOrdersRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, {
@@ -3719,21 +3751,11 @@ registerAiGatewayRoutes(app, {
 
 app.use('/api/voice', optionalFirebaseToken, createVoiceTtsRoute());
 app.use('/api/voice', optionalFirebaseToken, createVoiceSttRoute({ db }));
-app.use('/api/voice', createLiveKitTokenRoute({
+app.use('/api/voice', createAparnaVoiceRoute({
+  db,
+  fieldValue: FieldValue,
   verifyFirebaseToken,
-  resolveTenant: async (tenantIdOrSlug: string) => {
-    if (!_db) return { exists: true, tenantId: tenantIdOrSlug };
-    const byId = await loadTenantRecord(tenantIdOrSlug);
-    if (byId.exists) {
-      return { exists: true, tenantId: tenantIdOrSlug, status: byId.status };
-    }
-    const slugSnap = await _db.collection("tenants").where("slug", "==", tenantIdOrSlug).limit(1).get();
-    if (!slugSnap.empty) {
-      const doc = slugSnap.docs[0];
-      return { exists: true, tenantId: doc.id, status: doc.data()?.status as string | undefined };
-    }
-    return { exists: false };
-  },
+  notifyCustomer: (order, status) => sendCustomerOrderStatusNotification(order, status),
 }));
 registerBhojanOsVoiceRoutes(app, {
   db,
@@ -6635,108 +6657,60 @@ app.post("/api/platform/grant-superadmin", verifyFirebaseToken, async (req: any,
   }
 });
 
-/** Platform data for superadmin dashboard — Admin SDK bypasses client Firestore rule edge cases. */
-app.get('/api/platform/superadmin-data', requireSuperadmin, async (_req: any, res: any) => {
+const superadminPlatformDataCache = createSuperadminDataCache();
+const ownerRegistryCache = createOwnerRegistryCache();
+
+/** Owner & Tenant Registry for superadmin Command Center — strictly read-only. */
+app.get('/api/platform/owner-registry', requireSuperadmin, async (req: any, res: any) => {
   res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.set('Pragma', 'no-cache');
   res.set('Expires', '0');
 
-  try {
-    const [tenantsSnap, leadsSnap, releasesSnap] = await Promise.all([
-      db.collection('tenants').get(),
-      db.collection('salesPipeline').get(),
-      db.collection('release_notes').get(),
-    ]);
-
-    const tenants = tenantsSnap.docs
-      .map((d) => ({ id: d.id, ...(serializeFirestoreValue(d.data()) as Record<string, unknown>) }))
-      .sort((a, b) => {
-        const aSec = (a.createdAt as { seconds?: number })?.seconds ?? 0;
-        const bSec = (b.createdAt as { seconds?: number })?.seconds ?? 0;
-        return bSec - aSec;
-      });
-
-    const leads = leadsSnap.docs
-      .map((d) => ({ id: d.id, ...(serializeFirestoreValue(d.data()) as Record<string, unknown>) }))
-      .sort((a, b) => {
-        const aSec = (a.createdAt as { seconds?: number })?.seconds ?? 0;
-        const bSec = (b.createdAt as { seconds?: number })?.seconds ?? 0;
-        return bSec - aSec;
-      });
-
-    const releases = releasesSnap.docs
-      .map((d) => ({ id: d.id, ...(serializeFirestoreValue(d.data()) as Record<string, unknown>) }))
-      .sort((a, b) =>
-        String((b as { version?: string }).version ?? '').localeCompare(
-          String((a as { version?: string }).version ?? ''),
-          undefined,
-          { numeric: true, sensitivity: 'base' },
-        ),
-      );
-
-    // Batched getAll instead of N+1 per-tenant analytics reads.
-    const analyticsByTenantId: Record<string, { totalOrders: number; totalRevenue: number }> = {};
-    const tenantIds = tenants
-      .map((tenant) => String((tenant as { id?: string }).id ?? ''))
-      .filter(Boolean);
-    const ANALYTICS_CHUNK = 100;
-    for (let i = 0; i < tenantIds.length; i += ANALYTICS_CHUNK) {
-      const chunk = tenantIds.slice(i, i + ANALYTICS_CHUNK);
-      const refs = chunk.map((id) => db.doc(`tenants/${id}/analytics/overview`));
-      const snaps = refs.length ? await db.getAll(...refs) : [];
-      snaps.forEach((analyticsSnap, idx) => {
-        const tenantId = chunk[idx];
-        const data = analyticsSnap.exists
-          ? (serializeFirestoreValue(analyticsSnap.data()) as Record<string, unknown>)
-          : {};
-        analyticsByTenantId[tenantId] = {
-          totalOrders: Number(data.totalOrders ?? 0),
-          totalRevenue: Number(data.totalRevenue ?? 0),
-        };
-      });
-    }
-    const metrics = computePlatformSuperadminMetrics(tenants, analyticsByTenantId);
-
-    const pendingKyc = tenants
-      .filter((tenant) => {
-        const kyc = (tenant as { kyc?: { status?: string; verificationLevel?: number } }).kyc;
-        return kyc?.status === 'pending_verification' || kyc?.verificationLevel === 1;
-      })
-      .map((tenant) => {
-        const row = tenant as {
-          id?: string;
-          slug?: string;
-          name?: string;
-          status?: string;
-          kyc?: Record<string, unknown>;
-          fssai?: unknown;
-          updatedAt?: unknown;
-        };
-        return {
-          tenantId: String(row.id ?? ''),
-          slug: String(row.slug ?? row.id ?? ''),
-          name: String(row.name ?? row.slug ?? row.id ?? ''),
-          status: String(row.status ?? ''),
-          kyc: row.kyc ?? {},
-          fssai: row.fssai,
-          updatedAt: row.updatedAt,
-        };
-      });
-
-    res.json({
-      success: true,
-      tenants,
-      leads,
-      releases,
-      metrics,
-      pendingKyc,
+  const correlationId = (req.headers['x-correlation-id'] as string | undefined) || undefined;
+  const result = await loadOwnerRegistryData(
+    {
+      db,
       projectId: process.env.FIREBASE_PROJECT_ID || appAdmin.options?.projectId || null,
-      syncedAt: new Date().toISOString(),
-    });
-  } catch (err: any) {
-    logger.error({ message: 'Superadmin data fetch failed', error: err.message });
-    res.status(500).json({ success: false, error: err.message || 'Failed to load platform data' });
-  }
+      quotaTracker: serverQuotaTracker,
+      cache: ownerRegistryCache,
+      log: (level, message, meta) => {
+        if (level === 'info') logger.info({ message, ...meta });
+        else if (level === 'warn') logger.warn({ message, ...meta });
+        else logger.error({ message, ...meta });
+      },
+    },
+    { correlationId },
+  );
+
+  res.setHeader('X-Cache', result.cacheStatus);
+  return res.status(result.status).json(result.body);
+});
+
+/** Platform data for superadmin dashboard — Admin SDK bypasses client Firestore rule edge cases. */
+app.get('/api/platform/superadmin-data', requireSuperadmin, async (req: any, res: any) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.set('Pragma', 'no-cache');
+  res.set('Expires', '0');
+
+  const correlationId = (req.headers['x-correlation-id'] as string | undefined) || undefined;
+  const result = await loadSuperadminPlatformData(
+    {
+      db,
+      projectId: process.env.FIREBASE_PROJECT_ID || appAdmin.options?.projectId || null,
+      serializeValue: serializeFirestoreValue,
+      quotaTracker: serverQuotaTracker,
+      cache: superadminPlatformDataCache,
+      log: (level, message, meta) => {
+        if (level === 'info') logger.info({ message, ...meta });
+        else if (level === 'warn') logger.warn({ message, ...meta });
+        else logger.error({ message, ...meta });
+      },
+    },
+    { correlationId },
+  );
+
+  res.setHeader('X-Cache', result.cacheStatus);
+  return res.status(result.status).json(result.body);
 });
 
 const DEFAULT_MIGRATION_COLLECTIONS = ['tenants', 'salesPipeline', 'release_notes', 'users'] as const;

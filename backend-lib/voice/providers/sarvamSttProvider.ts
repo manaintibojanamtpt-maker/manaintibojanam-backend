@@ -64,6 +64,9 @@ export class SarvamSttProvider implements ISttProvider {
     if (language) {
       formData.append('language_code', language);
     }
+    if (request.mode) {
+      formData.append('mode', request.mode);
+    }
     if (request.prompt) {
       formData.append('prompt', request.prompt);
     }

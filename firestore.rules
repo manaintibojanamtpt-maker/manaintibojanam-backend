@@ -771,10 +771,13 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /order_lifecycle/{orderId} {
+      allow read: if isAdmin() || isTenantStaff(tenantOf(resource.data));
+      allow write: if false;
+    }
+
     match /order_lifecycle_projection/{orderId} {
-      allow read: if isAdmin() ||
-        isTenantStaff(tenantOf(resource.data)) ||
-        (!isAuthenticated() && resource.data.publicTrackingEnabled == true);
+      allow read: if isAdmin() || isTenantStaff(tenantOf(resource.data));
       allow write: if false;
     }
   }

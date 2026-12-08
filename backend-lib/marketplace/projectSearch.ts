@@ -3,6 +3,10 @@ import { classifyTextMatch, normalizeForMatch } from '../shared/serverBundleHelp
 import { loadVisibleDiscoveryProfiles } from './discoveryProfileWriter.js';
 import { parseFirestoreMenuItem } from './projectFoodMenuV1.js';
 import {
+  classifyDishDietaryFromRaw,
+  isActivePublishedMenuDoc,
+} from './menuDietaryLoader.js';
+import {
   loadMarketplaceRestaurants,
   type RestaurantPublic,
 } from './projectDiscovery.js';
@@ -171,7 +175,11 @@ function applySearchFilters(
   if (!filters) return result;
 
   if (filters.vegOnly) {
-    result = result.filter((r) => r.badges.includes('veg') || r.badges.includes('pure_veg'));
+    result = result.filter((r) =>
+      r.dietaryClassification != null
+        ? r.dietaryClassification === 'pure_veg'
+        : r.badges.includes('pure_veg'),
+    );
   }
   if (filters.nonVegOnly) {
     result = result.filter((r) => !r.badges.includes('pure_veg'));
@@ -250,7 +258,9 @@ async function loadMenuItemsForTenants(
     if (tenantChunk.length === 0) continue;
     const snapshot = await db.collection('menu').where('tenantId', 'in', tenantChunk).get();
     for (const doc of snapshot.docs) {
-      const parsed = parseFirestoreMenuItem(doc.id, doc.data() as Record<string, unknown>);
+      const raw = doc.data() as Record<string, unknown>;
+      if (!isActivePublishedMenuDoc(raw)) continue;
+      const parsed = parseFirestoreMenuItem(doc.id, raw);
       if (!parsed || parsed.isAvailable === false) continue;
       const restaurantSlug = slugByTenantId.get(parsed.tenantId);
       if (!restaurantSlug) continue;
@@ -264,7 +274,7 @@ async function loadMenuItemsForTenants(
         description: parsed.description,
         image: parsed.image,
         price: parsed.price,
-        isVeg: parsed.type === 'veg',
+        isVeg: classifyDishDietaryFromRaw(raw) === 'veg',
       });
     }
   }
@@ -415,7 +425,21 @@ export async function buildMenuItemSearchResponse(
 ): Promise<MenuItemSearchPlatformResponse> {
   const query = params.q.trim();
   const limit = params.limit ?? 12;
-  const menuSearch = await searchMenuItems(query, context.menuItems, limit);
+  const pureVegRestaurantIds = new Set(
+    context.restaurants
+      .filter((r) =>
+        r.dietaryClassification != null
+          ? r.dietaryClassification === 'pure_veg'
+          : r.badges.includes('pure_veg'),
+      )
+      .map((r) => r.restaurantSlug),
+  );
+  const candidateItems = params.filters?.vegOnly
+    ? context.menuItems.filter(
+        (item) => item.isVeg === true && pureVegRestaurantIds.has(item.restaurantSlug),
+      )
+    : context.menuItems;
+  const menuSearch = await searchMenuItems(query, candidateItems, limit);
 
   return {
     query,
@@ -447,7 +471,22 @@ export async function buildSearchPlatformResponse(
     )
     .slice(0, params.limit ?? 8);
 
-  const menuSearch = await searchMenuItems(query, context.menuItems, params.limit ?? 8);
+  const pureVegSlugs = new Set(
+    context.restaurants
+      .filter((r) =>
+        r.dietaryClassification != null
+          ? r.dietaryClassification === 'pure_veg'
+          : r.badges.includes('pure_veg'),
+      )
+      .map((r) => r.restaurantSlug),
+  );
+  const candidateMenuItems = params.filters?.vegOnly
+    ? context.menuItems.filter(
+        (item) => item.isVeg === true && pureVegSlugs.has(item.restaurantSlug),
+      )
+    : context.menuItems;
+
+  const menuSearch = await searchMenuItems(query, candidateMenuItems, params.limit ?? 8);
   const foods = menuSearch.items.map(mapMenuItemToSearchResult);
 
   const categories = [...new Set(context.menuItems.map((item) => item.category))]

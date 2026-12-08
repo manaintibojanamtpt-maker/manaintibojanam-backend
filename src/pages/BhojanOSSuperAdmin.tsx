@@ -11,7 +11,11 @@ import {
   updatePlatformTenantSubscription, 
   fetchOnboardingLeads, updateLeadStage,
   fetchSuperadminPlatformData,
+  updatePlatformLead,
+  triggerLeadOutboundCall,
   type PendingKycTenant,
+  type LeadFunnelCounts,
+  type SalesLeadStatus,
 } from '../services/api';
 
 import { logIncident } from '../lib/monitoring';
@@ -44,6 +48,16 @@ const InvestorDataRoomPanel = lazy(() =>
 const TenantsCrmPanel = lazy(() =>
   import('../components/admin/TenantsCrmPanel').then((m) => ({ default: m.TenantsCrmPanel })),
 );
+const OwnerTenantRegistryPanel = lazy(() =>
+  import('../components/admin/OwnerTenantRegistryPanel').then((m) => ({
+    default: m.OwnerTenantRegistryPanel,
+  })),
+);
+const SuperAdminLeadsPanel = lazy(() =>
+  import('../components/admin/SuperAdminLeadsPanel').then((m) => ({
+    default: m.SuperAdminLeadsPanel,
+  })),
+);
 const KycReviewPanel = lazy(() =>
   import('../components/admin/KycReviewPanel').then((m) => ({ default: m.KycReviewPanel })),
 );
@@ -65,7 +79,7 @@ const PanelFallback = () => (
   </div>
 );
 
-type SuperAdminTab = 'overview' | 'tenants' | 'beta' | 'leads' | 'pmf' | 'investors' | 'releases' | 'orderbhojan' | 'settings';
+type SuperAdminTab = 'overview' | 'owners' | 'tenants' | 'beta' | 'leads' | 'pmf' | 'investors' | 'releases' | 'orderbhojan' | 'settings';
 
 type PlatformAlert = {
   id: string;
@@ -82,6 +96,7 @@ export default function BhojanOSSuperAdmin() {
   const [activeTab, setActiveTab] = useState<SuperAdminTab>('overview');
   const [tenants, setTenants] = useState<any[]>(() => cached?.tenants ?? []);
   const [leads, setLeads] = useState<any[]>([]);
+  const [leadFunnel, setLeadFunnel] = useState<LeadFunnelCounts | undefined>(undefined);
   const [releases, setReleases] = useState<ReleaseNote[]>([]);
   const [pendingKyc, setPendingKyc] = useState<PendingKycTenant[]>([]);
   const [platformMetrics, setPlatformMetrics] = useState<PlatformSuperadminMetrics>(() =>
@@ -146,6 +161,7 @@ export default function BhojanOSSuperAdmin() {
         leadsData = serverPayload.leads;
         releasesData = serverPayload.releases;
         pendingKycData = serverPayload.pendingKyc ?? [];
+        setLeadFunnel(serverPayload.leadFunnel);
         setPlatformMetrics(serverPayload.metrics);
         setDataSource('server');
         setFirebaseProjectId(serverPayload.projectId ?? null);
@@ -284,6 +300,63 @@ export default function BhojanOSSuperAdmin() {
       void loadData({ silent: true });
     } catch (error) {
       toast.error('Failed to update lead stage');
+    }
+  };
+
+  const handleUpdateLead = async (
+    leadId: string,
+    patch: {
+      status?: SalesLeadStatus;
+      assignedTo?: string | null;
+      followUpNotes?: string | null;
+      nextFollowUpAt?: string | null;
+      convertedTenantId?: string | null;
+    },
+  ) => {
+    try {
+      const updated = await updatePlatformLead(leadId, patch);
+      setLeads((current) =>
+        current.map((lead) =>
+          lead.id === leadId
+            ? {
+                ...lead,
+                ...patch,
+                status: updated.status ?? patch.status ?? lead.status,
+                stage: updated.stage ?? lead.stage,
+              }
+            : lead,
+        ),
+      );
+      toast.success(
+        patch.status ? `Lead updated to ${patch.status}` : 'Lead follow-up updated',
+      );
+      void loadData({ silent: true });
+    } catch (error: any) {
+      toast.error(error?.message || 'Failed to update lead');
+      throw error;
+    }
+  };
+
+  const handleTriggerOutboundCall = async (leadId: string) => {
+    try {
+      const result = await triggerLeadOutboundCall(leadId);
+      setLeads((current) =>
+        current.map((lead) =>
+          lead.id === leadId
+            ? {
+                ...lead,
+                lastOutboundAttemptId: result.attemptId,
+                callStatus: result.callStatus,
+              }
+            : lead,
+        ),
+      );
+      toast.success(`Outbound callback initiated (Attempt: ${result.attemptId})`);
+      void loadData({ silent: true });
+      return result;
+    } catch (error: any) {
+      toast.error(error?.message || 'Failed to initiate outbound callback');
+      throw error;
     }
   };
 
@@ -538,6 +611,7 @@ export default function BhojanOSSuperAdmin() {
 
   const TABS = [
     { id: 'overview', icon: Activity, label: 'Overview' },
+    { id: 'owners', icon: User, label: 'Owners' },
     { id: 'beta', icon: Rocket, label: 'Beta' },
     { id: 'pmf', icon: BrainCircuit, label: 'PMF' },
     { id: 'tenants', icon: Building2, label: 'Tenants' },
@@ -570,6 +644,7 @@ export default function BhojanOSSuperAdmin() {
             <nav className="space-y-1.5">
               {[
                 { id: 'overview', label: 'Command Center', icon: BarChart },
+                { id: 'owners', label: 'Owners & Tenants', icon: User },
                 { id: 'beta', label: 'Founder Beta', icon: Rocket },
                 { id: 'pmf', label: 'PMF Analytics', icon: Activity },
                 { id: 'investors', label: 'Investor Data Room', icon: Building2 },
@@ -1193,6 +1268,13 @@ export default function BhojanOSSuperAdmin() {
                 </m.div>
               )}
 
+              {/* OWNERS & TENANTS REGISTRY TAB */}
+              {activeTab === 'owners' && (
+                <Suspense fallback={<PanelFallback />}>
+                  <OwnerTenantRegistryPanel />
+                </Suspense>
+              )}
+
               {/* TENANTS CRM TAB */}
               {activeTab === 'tenants' && (
                 <Suspense fallback={<PanelFallback />}>
@@ -1214,133 +1296,20 @@ export default function BhojanOSSuperAdmin() {
 
               {/* LEADS TAB */}
               {activeTab === 'leads' && (
-                <m.div 
-                  initial="hidden" 
-                  animate="visible" 
-                  variants={{ visible: { transition: { staggerChildren: 0.05 } } }}
-                  className="space-y-6 sm:space-y-8"
-                >
-                  <m.div variants={{ hidden: { opacity: 0, y: 10 }, visible: { opacity: 1, y: 0 } }} className="flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-end">
-                    <div>
-                      <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight">Leads</h2>
-                      <p className="text-sm text-gray-400 mt-1 font-medium">Manage onboarding requests and sales.</p>
+                <Suspense
+                  fallback={
+                    <div className="py-12 text-center text-sm text-gray-400">
+                      Loading leads pipeline…
                     </div>
-                  </m.div>
-
-                  <m.div variants={{ hidden: { opacity: 0, y: 15 }, visible: { opacity: 1, y: 0 } }} className="hidden sm:block bg-[#151515] border border-white/5 rounded-3xl shadow-xl overflow-hidden">
-                    {leads.length > 0 ? (
-                      <div className="overflow-x-auto text-left">
-                        <table className="w-full text-left border-collapse min-w-[800px]">
-                           <thead>
-                             <tr className="border-b border-white/5 bg-[#1a1a1a]">
-                               <th className="px-6 py-5 font-bold text-[11px] text-gray-500 uppercase tracking-widest">Lead Info</th>
-                               <th className="px-6 py-5 font-bold text-[11px] text-gray-500 uppercase tracking-widest">Contact</th>
-                               <th className="px-6 py-5 font-bold text-[11px] text-gray-500 uppercase tracking-widest">Stage</th>
-                               <th className="px-6 py-5 font-bold text-[11px] text-gray-500 uppercase tracking-widest text-right">Actions</th>
-                             </tr>
-                           </thead>
-                           <tbody className="divide-y divide-white/5">
-                             {leads.map((lead) => (
-                               <tr key={lead.id} className="hover:bg-white/[0.02] transition-colors group">
-                                 <td className="px-6 py-5">
-                                   <div className="font-bold text-white text-base tracking-tight">{lead.kitchenName || lead.businessName}</div>
-                                   <div className="text-xs font-medium text-gray-500 mt-1">{lead.ownerName || 'Unknown Owner'}</div>
-                                 </td>
-                                 <td className="px-6 py-5">
-                                   <div className="text-sm font-semibold text-gray-300">{lead.email || lead.contact?.email}</div>
-                                   <div className="text-xs font-medium text-gray-500 mt-1">{lead.phone || lead.contact?.phone}</div>
-                                 </td>
-                                 <td className="px-6 py-5">
-                                   <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border ${lead.stage === 'converted' ? 'bg-emerald-500/10 border-emerald-500/20' : lead.stage === 'contacted' ? 'bg-blue-500/10 border-blue-500/20' : 'bg-amber-500/10 border-amber-500/20'}`}>
-                                     <div className={`w-1.5 h-1.5 rounded-full ${lead.stage === 'converted' ? 'bg-emerald-400' : lead.stage === 'contacted' ? 'bg-blue-400' : 'bg-amber-400'} shadow-sm`}></div>
-                                     <span className={`text-[11px] font-bold uppercase tracking-widest ${lead.stage === 'converted' ? 'text-emerald-400' : lead.stage === 'contacted' ? 'text-blue-400' : 'text-amber-400'}`}>
-                                       {lead.stage || 'new'}
-                                     </span>
-                                   </div>
-                                 </td>
-                                 <td className="px-6 py-5 text-right">
-                                   <div className="flex justify-end gap-3 opacity-0 group-hover:opacity-100 transition-opacity">
-                                     {lead.stage !== 'contacted' && lead.stage !== 'converted' && (
-                                       <button 
-                                         onClick={() => handleUpdateLeadStage(lead.id, 'contacted')}
-                                         className="px-4 py-2 bg-white/5 hover:bg-white/10 text-white rounded-xl text-xs font-bold transition-all shadow-md"
-                                       >
-                                         Mark Contacted
-                                       </button>
-                                     )}
-                                     {lead.stage !== 'converted' && (
-                                       <button 
-                                         onClick={() => handleUpdateLeadStage(lead.id, 'converted')}
-                                         className="px-4 py-2 bg-white hover:bg-gray-200 text-black rounded-xl text-xs font-bold transition-all shadow-md"
-                                       >
-                                         Convert
-                                       </button>
-                                     )}
-                                   </div>
-                                 </td>
-                               </tr>
-                             ))}
-                           </tbody>
-                        </table>
-                      </div>
-                    ) : (
-                      <div className="px-6 py-20 text-center">
-                        <div className="w-16 h-16 bg-white/5 rounded-2xl flex items-center justify-center mx-auto mb-5 border border-white/10 shadow-inner">
-                          <Users size={24} className="text-gray-400" />
-                        </div>
-                        <h3 className="text-lg font-bold text-white mb-2">No active leads</h3>
-                        <p className="text-sm font-medium text-gray-500 max-w-sm mx-auto">
-                          Inbound kitchen leads and onboarding requests will appear here.
-                        </p>
-                      </div>
-                    )}
-                  </m.div>
-
-                  {/* Mobile Leads Card View */}
-                  <div className="sm:hidden space-y-4">
-                    {leads.map((lead) => (
-                      <m.div variants={{ hidden: { opacity: 0, y: 15 }, visible: { opacity: 1, y: 0 } }} key={lead.id} className="bg-[#151515] border border-white/5 p-5 rounded-3xl shadow-xl flex flex-col gap-4">
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <div className="font-bold text-white text-lg tracking-tight">{lead.kitchenName || lead.businessName}</div>
-                            <div className="text-xs font-medium text-gray-500 mt-0.5">{lead.ownerName || 'Unknown'}</div>
-                          </div>
-                          <div className={`w-3 h-3 rounded-full ${lead.stage === 'converted' ? 'bg-emerald-400' : lead.stage === 'contacted' ? 'bg-blue-400' : 'bg-amber-400'} shadow-[0_0_8px_rgba(255,255,255,0.3)]`}></div>
-                        </div>
-                        
-                        <div className="bg-black/30 rounded-2xl p-4 border border-white/5 flex flex-col gap-2">
-                          <div className="flex justify-between items-center text-sm">
-                            <span className="text-gray-500 font-medium">Email</span>
-                            <span className="text-gray-300 font-semibold">{lead.email || lead.contact?.email || '-'}</span>
-                          </div>
-                          <div className="flex justify-between items-center text-sm">
-                            <span className="text-gray-500 font-medium">Phone</span>
-                            <span className="text-gray-300 font-semibold">{lead.phone || lead.contact?.phone || '-'}</span>
-                          </div>
-                        </div>
-
-                        <div className="flex gap-3 mt-2">
-                          {lead.stage !== 'contacted' && lead.stage !== 'converted' && (
-                            <button 
-                              onClick={() => handleUpdateLeadStage(lead.id, 'contacted')}
-                              className="flex-1 py-3 bg-white/5 hover:bg-white/10 text-white border border-white/5 rounded-xl text-[13px] font-bold uppercase tracking-wider transition-all"
-                            >
-                              Contacted
-                            </button>
-                          )}
-                          {lead.stage !== 'converted' && (
-                            <button 
-                              onClick={() => handleUpdateLeadStage(lead.id, 'converted')}
-                              className="flex-1 py-3 bg-white text-black rounded-xl text-[13px] font-bold uppercase tracking-wider transition-all"
-                            >
-                              Convert
-                            </button>
-                          )}
-                        </div>
-                      </m.div>
-                    ))}
-                  </div>
-                </m.div>
+                  }
+                >
+                  <SuperAdminLeadsPanel
+                    leads={leads}
+                    leadFunnel={leadFunnel}
+                    onUpdateLead={handleUpdateLead}
+                    onTriggerOutboundCall={handleTriggerOutboundCall}
+                  />
+                </Suspense>
               )}
 
               {/* PMF ANALYTICS TAB (Priority 3) */}

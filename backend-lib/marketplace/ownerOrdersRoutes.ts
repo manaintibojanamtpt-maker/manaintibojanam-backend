@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from 'express';
 import type { Firestore, FieldValue } from 'firebase-admin/firestore';
+import { getOwnerDishRatingsSummary } from './dishRatingsService.js';
 import {
   validateAndBuildDeliveryMetadata,
   type CanonicalDeliveryMetadata,
@@ -159,6 +160,21 @@ export function registerOwnerOrdersRoutes(
   assertOwnerTenantAccess: OwnerAccessFn,
   deps?: OwnerOrdersRouteDeps,
 ): void {
+  app.get('/api/owner/dish-ratings', verifyFirebaseToken, async (req: any, res: Response) => {
+    try {
+      const tenantId = typeof req.query?.tenantId === 'string' ? req.query.tenantId.trim() : '';
+      const resolvedTenantId = await assertOwnerTenantAccess(req.user.uid, tenantId, req.user.email);
+      const summary = await getOwnerDishRatingsSummary(db, resolvedTenantId);
+      res.json({ success: true, tenantId: resolvedTenantId, ...summary });
+    } catch (error: unknown) {
+      const status = (error as { statusCode?: number }).statusCode ?? 500;
+      res.status(status).json({
+        success: false,
+        error: error instanceof Error ? error.message : 'Failed to load dish ratings',
+      });
+    }
+  });
+
   app.get('/api/owner/orders', verifyFirebaseToken, async (req: any, res: Response) => {
     try {
       const tenantId = typeof req.query?.tenantId === 'string' ? req.query.tenantId.trim() : '';
