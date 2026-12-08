@@ -418,3 +418,95 @@ export function buildWebsiteLeadPayload(draft: SamvaadDraft) {
     language: draft.language,
   };
 }
+
+export interface VoiceDraftValidationResult {
+  valid: boolean;
+  errors: string[];
+  normalizedMobile: string | null;
+}
+
+export function validateVoiceConfirmationDraft(
+  draft: SamvaadDraft,
+): VoiceDraftValidationResult {
+  const errors: string[] = [];
+  if (draft.customerName.trim().length < 2) {
+    errors.push('Your name is required (at least 2 characters).');
+  }
+  if (draft.businessName.trim().length < 2) {
+    errors.push('Restaurant or business name is required (at least 2 characters).');
+  }
+  const normalizedMobile = normalizeIndianMobile(draft.mobileNumber);
+  if (!normalizedMobile) {
+    errors.push('A valid 10-digit Indian mobile number (or E.164) is required.');
+  }
+  if (draft.contactConsent !== 'GRANTED') {
+    errors.push('Please explicitly confirm consent to be contacted.');
+  }
+  return {
+    valid: errors.length === 0,
+    errors,
+    normalizedMobile,
+  };
+}
+
+export function buildVoiceCompletionPayload(
+  draft: SamvaadDraft,
+  interactionId?: string | null,
+) {
+  const validation = validateVoiceConfirmationDraft(draft);
+  if (!validation.valid) {
+    throw new Error(validation.errors[0]);
+  }
+  const resolvedInteractionId =
+    (typeof interactionId === 'string' && interactionId.trim()) || draft.interactionId;
+
+  return buildWebsiteLeadPayload({
+    ...draft,
+    channel: 'web_voice',
+    interactionId: resolvedInteractionId,
+  });
+}
+
+export function prepareVoiceEndRecoveryState(
+  latestDraft: SamvaadDraft,
+  interactionId?: string | null,
+): {
+  draft: SamvaadDraft;
+  shouldShowConfirmation: boolean;
+} {
+  const resolvedInteractionId =
+    (typeof interactionId === 'string' && interactionId.trim()) || latestDraft.interactionId;
+  return {
+    draft: {
+      ...latestDraft,
+      channel: 'web_voice',
+      interactionId: resolvedInteractionId,
+    },
+    shouldShowConfirmation: true,
+  };
+}
+
+export async function postWebsiteSamvaadLead(
+  apiBaseUrl: string,
+  payload: Record<string, unknown>,
+): Promise<{ success: true; leadId: string; status: string; duplicate?: boolean }> {
+  const base = apiBaseUrl.replace(/\/+$/, '');
+  const res = await fetch(`${base}/api/public/samvaad/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 409 && data?.duplicate === true && typeof data?.leadId === 'string') {
+    return {
+      success: true,
+      duplicate: true,
+      leadId: data.leadId as string,
+      status: String(data.status || 'NEW'),
+    };
+  }
+  if (!res.ok || data.success === false) {
+    throw new Error(data.error || 'Unable to register demo request.');
+  }
+  return data as { success: true; leadId: string; status: string };
+}

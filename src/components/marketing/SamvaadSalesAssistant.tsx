@@ -23,6 +23,7 @@ import {
   trackLeadFunnelEvent,
 } from '../../services/api';
 import {
+  buildVoiceCompletionPayload,
   buildWebsiteLeadPayload,
   createInitialSamvaadDraft,
   deriveFeaturesForPainPoint,
@@ -31,7 +32,9 @@ import {
   getStepPrompt,
   mapLanguageToSarvamName,
   normalizeIndianMobile,
+  prepareVoiceEndRecoveryState,
   SAMVAAD_LANGUAGES,
+  validateVoiceConfirmationDraft,
   type SamvaadDraft,
   type SamvaadLanguage,
   type SamvaadStep,
@@ -129,12 +132,36 @@ export function SamvaadSalesAssistant() {
   const [inputValue, setInputValue] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [voiceRecoveryOpen, setVoiceRecoveryOpen] = useState(false);
 
   const agentRef = useRef<ConversationAgent | null>(null);
   const startingRef = useRef(false);
   const startedRef = useRef(false);
   const visitTrackedRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const draftRef = useRef<SamvaadDraft>(draft);
+  const stepRef = useRef<SamvaadStep>(step);
+  const sarvamInteractionIdRef = useRef<string | null>(sarvamInteractionId);
+
+  const updateDraft = (updater: SamvaadDraft | ((prev: SamvaadDraft) => SamvaadDraft)) => {
+    setDraft((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      draftRef.current = next;
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+
+  useEffect(() => {
+    stepRef.current = step;
+  }, [step]);
+
+  useEffect(() => {
+    sarvamInteractionIdRef.current = sarvamInteractionId;
+  }, [sarvamInteractionId]);
 
   const copy = useMemo(() => getSamvaadCopy(draft.language), [draft.language]);
   const currentPrompt = useMemo(() => getStepPrompt(step, draft), [step, draft]);
@@ -179,20 +206,35 @@ export function SamvaadSalesAssistant() {
     ]);
   };
 
+  const openVoiceRecoveryFromLatest = (capturedId?: string | null) => {
+    const resolvedId =
+      (typeof capturedId === 'string' && capturedId.trim()) ||
+      sarvamInteractionIdRef.current ||
+      draftRef.current.interactionId;
+    if (resolvedId) {
+      sarvamInteractionIdRef.current = resolvedId;
+      setSarvamInteractionId(resolvedId);
+    }
+    const recovery = prepareVoiceEndRecoveryState(draftRef.current, resolvedId);
+    updateDraft(recovery.draft);
+    if (stepRef.current !== 'submitted' && stepRef.current !== 'declined_end') {
+      setVoiceRecoveryOpen(true);
+    }
+  };
+
   const stopVoiceSession = async () => {
     startingRef.current = false;
     const active = agentRef.current;
     agentRef.current = null;
+    let capturedId: string | undefined;
     if (active) {
-      const capturedId = active.getInteractionId();
-      if (capturedId) {
-        setSarvamInteractionId(capturedId);
-      }
+      capturedId = active.getInteractionId();
       try {
         await active.stop();
       } catch {
         // ignore stop errors during cleanup
       }
+      openVoiceRecoveryFromLatest(capturedId);
     }
     setMuted(false);
     setVoiceStatus('STOPPED');
@@ -202,6 +244,8 @@ export function SamvaadSalesAssistant() {
     if (agentRef.current || startingRef.current) return;
     startingRef.current = true;
     setVoiceError(null);
+    setErrorMessage(null);
+    setVoiceRecoveryOpen(false);
     setVoiceStatus('CONNECTING');
 
     if (!startedRef.current) {
@@ -228,7 +272,7 @@ export function SamvaadSalesAssistant() {
           input_sample_rate: 16000,
           output_sample_rate: 16000,
           initial_language_name: mapLanguageToSarvamName(
-            draft.language,
+            draftRef.current.language,
           ) as InteractionConfig['initial_language_name'],
         },
         audioInterface,
@@ -236,6 +280,7 @@ export function SamvaadSalesAssistant() {
           setVoiceStatus(mapSdkStateToStatus(nextState));
           const id = agent.getInteractionId();
           if (id) {
+            sarvamInteractionIdRef.current = id;
             setSarvamInteractionId(id);
           }
         },
@@ -250,19 +295,18 @@ export function SamvaadSalesAssistant() {
         startCallback: async () => {
           const id = agent.getInteractionId();
           if (id) {
+            sarvamInteractionIdRef.current = id;
             setSarvamInteractionId(id);
-            setDraft((d) => ({ ...d, interactionId: id, channel: 'web_voice' }));
+            updateDraft((d) => ({ ...d, interactionId: id, channel: 'web_voice' }));
           }
         },
         endCallback: async () => {
           const id = agent.getInteractionId();
-          if (id) {
-            setSarvamInteractionId(id);
-          }
           agentRef.current = null;
           startingRef.current = false;
           setMuted(false);
           setVoiceStatus('STOPPED');
+          openVoiceRecoveryFromLatest(id);
           void trackLeadFunnelEvent('conversation_complete');
         },
       });
@@ -271,8 +315,9 @@ export function SamvaadSalesAssistant() {
       await runWithSarvamProxyFetch(proxyBaseUrl, () => agent.start());
       const id = agent.getInteractionId();
       if (id) {
+        sarvamInteractionIdRef.current = id;
         setSarvamInteractionId(id);
-        setDraft((d) => ({ ...d, interactionId: id, channel: 'web_voice' }));
+        updateDraft((d) => ({ ...d, interactionId: id, channel: 'web_voice' }));
       }
     } catch (err: any) {
       const active = agentRef.current;
@@ -334,8 +379,11 @@ export function SamvaadSalesAssistant() {
 
   const handleReset = () => {
     void stopVoiceSession();
-    const fresh = createInitialSamvaadDraft(draft.language);
-    setDraft(fresh);
+    const fresh = createInitialSamvaadDraft(draftRef.current.language);
+    updateDraft(fresh);
+    sarvamInteractionIdRef.current = null;
+    setSarvamInteractionId(null);
+    setVoiceRecoveryOpen(false);
     setStep('language');
     setVoiceStatus('IDLE');
     setInputValue('');
@@ -355,7 +403,7 @@ export function SamvaadSalesAssistant() {
 
   const handleLanguageChange = (lang: SamvaadLanguage) => {
     const nextDraft: SamvaadDraft = { ...draft, language: lang };
-    setDraft(nextDraft);
+    updateDraft(nextDraft);
     if (step === 'language' && voiceStatus === 'IDLE') {
       setMessages([
         {
@@ -380,19 +428,39 @@ export function SamvaadSalesAssistant() {
 
   const submitFinalLead = async (finalDraft: SamvaadDraft) => {
     if (finalDraft.contactConsent !== 'GRANTED') {
+      if (voiceRecoveryOpen) {
+        setErrorMessage('Please check the explicit consent box to save your demo request.');
+        return;
+      }
       setStep('declined_end');
       appendMessage('assistant', getSamvaadCopy(finalDraft.language).declinedMsg);
       void trackLeadFunnelEvent('conversation_complete');
       return;
     }
+
+    const resolvedInteractionId =
+      sarvamInteractionIdRef.current || sarvamInteractionId || finalDraft.interactionId;
+    const isVoiceSubmission = finalDraft.channel === 'web_voice' || voiceRecoveryOpen;
+
+    if (isVoiceSubmission) {
+      const check = validateVoiceConfirmationDraft(finalDraft);
+      if (!check.valid) {
+        setErrorMessage(check.errors[0]);
+        return;
+      }
+    }
+
     setSubmitting(true);
     setErrorMessage(null);
     try {
-      const payload = buildWebsiteLeadPayload({
-        ...finalDraft,
-        interactionId: sarvamInteractionId || finalDraft.interactionId,
-      });
+      const payload = isVoiceSubmission
+        ? buildVoiceCompletionPayload(finalDraft, resolvedInteractionId)
+        : buildWebsiteLeadPayload({
+            ...finalDraft,
+            interactionId: resolvedInteractionId,
+          });
       await submitWebsiteSamvaadLead(payload);
+      setVoiceRecoveryOpen(false);
       setStep('submitted');
       appendMessage('assistant', getSamvaadCopy(finalDraft.language).submittedMsg);
       void trackLeadFunnelEvent('conversation_complete');
@@ -424,14 +492,14 @@ export function SamvaadSalesAssistant() {
       );
       if (maybeLang) {
         const nextDraft: SamvaadDraft = { ...draft, language: maybeLang.code };
-        setDraft(nextDraft);
+        updateDraft(nextDraft);
         setStep('business_type');
         appendMessage('user', maybeLang.native);
         appendMessage('assistant', getStepPrompt('business_type', nextDraft).body);
         return;
       }
       const nextDraft = { ...draft, businessType: value };
-      setDraft(nextDraft);
+      updateDraft(nextDraft);
       appendMessage('user', value);
       setStep('city');
       appendMessage('assistant', getStepPrompt('city', nextDraft).body);
@@ -443,14 +511,14 @@ export function SamvaadSalesAssistant() {
     switch (step) {
       case 'business_type': {
         const nextDraft = { ...draft, businessType: value };
-        setDraft(nextDraft);
+        updateDraft(nextDraft);
         setStep('city');
         appendMessage('assistant', getStepPrompt('city', nextDraft).body);
         break;
       }
       case 'city': {
         const nextDraft = { ...draft, city: value };
-        setDraft(nextDraft);
+        updateDraft(nextDraft);
         setStep('outlet_count');
         appendMessage('assistant', getStepPrompt('outlet_count', nextDraft).body);
         break;
@@ -459,7 +527,7 @@ export function SamvaadSalesAssistant() {
         const parsed = parseInt(value.replace(/\D+/g, ''), 10);
         const count = Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 500) : 1;
         const nextDraft = { ...draft, outletCount: count };
-        setDraft(nextDraft);
+        updateDraft(nextDraft);
         setStep('pain_point');
         appendMessage('assistant', getStepPrompt('pain_point', nextDraft).body);
         break;
@@ -470,7 +538,7 @@ export function SamvaadSalesAssistant() {
           primaryPainPoint: value,
           interestedFeatures: deriveFeaturesForPainPoint(value),
         };
-        setDraft(nextDraft);
+        updateDraft(nextDraft);
         void trackLeadFunnelEvent('business_qualified');
         setStep('value_pitch');
         appendMessage('assistant', getStepPrompt('value_pitch', nextDraft).body);
@@ -486,7 +554,7 @@ export function SamvaadSalesAssistant() {
         const customerName = parts[0] || value;
         const businessName = parts[1] || `${customerName}'s Kitchen`;
         const nextDraft = { ...draft, customerName, businessName };
-        setDraft(nextDraft);
+        updateDraft(nextDraft);
         setStep('mobile_number');
         appendMessage('assistant', getStepPrompt('mobile_number', nextDraft).body);
         break;
@@ -498,7 +566,7 @@ export function SamvaadSalesAssistant() {
           return;
         }
         const nextDraft = { ...draft, mobileNumber: normalized };
-        setDraft(nextDraft);
+        updateDraft(nextDraft);
         void trackLeadFunnelEvent('mobile_collected');
         setStep('explicit_consent');
         appendMessage('assistant', getStepPrompt('explicit_consent', nextDraft).body);
@@ -512,7 +580,7 @@ export function SamvaadSalesAssistant() {
               ? 'DECLINED'
               : evaluateWebsiteConsent(value);
         const nextDraft: SamvaadDraft = { ...draft, contactConsent: consent };
-        setDraft(nextDraft);
+        updateDraft(nextDraft);
         if (consent !== 'GRANTED') {
           setStep('declined_end');
           appendMessage('assistant', copy.declinedMsg);
@@ -529,7 +597,7 @@ export function SamvaadSalesAssistant() {
           ...draft,
           preferredContactTime: value,
         };
-        setDraft(nextDraft);
+        updateDraft(nextDraft);
         await submitFinalLead(nextDraft);
         break;
       }
@@ -760,6 +828,113 @@ export function SamvaadSalesAssistant() {
               </div>
             )}
 
+            {voiceRecoveryOpen && step !== 'submitted' && step !== 'declined_end' && (
+              <form
+                data-testid="samvaad-voice-recovery-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void submitFinalLead(draftRef.current);
+                }}
+                className="space-y-2.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs"
+              >
+                <div className="font-bold text-amber-300">
+                  Confirm your details to save your demo request
+                </div>
+                <p className="text-[11px] text-zinc-300">
+                  Please verify your contact details and confirm consent so our onboarding team can reach out.
+                </p>
+                <input
+                  type="text"
+                  aria-label="Your Name"
+                  placeholder="Your Name (e.g., Kalyan)"
+                  value={draft.customerName}
+                  onChange={(e) =>
+                    updateDraft((d) => ({ ...d, customerName: e.target.value, channel: 'web_voice' }))
+                  }
+                  disabled={submitting}
+                  className="w-full rounded-xl border border-white/15 bg-black/50 px-3 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-500/60 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  aria-label="Business Name"
+                  placeholder="Restaurant / Kitchen Name"
+                  value={draft.businessName}
+                  onChange={(e) =>
+                    updateDraft((d) => ({ ...d, businessName: e.target.value, channel: 'web_voice' }))
+                  }
+                  disabled={submitting}
+                  className="w-full rounded-xl border border-white/15 bg-black/50 px-3 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-500/60 focus:outline-none"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    aria-label="City"
+                    placeholder="City (e.g., Tirupati)"
+                    value={draft.city}
+                    onChange={(e) =>
+                      updateDraft((d) => ({ ...d, city: e.target.value, channel: 'web_voice' }))
+                    }
+                    disabled={submitting}
+                    className="w-full rounded-xl border border-white/15 bg-black/50 px-3 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-500/60 focus:outline-none"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={10000}
+                    aria-label="Outlets"
+                    placeholder="Outlets"
+                    value={draft.outletCount || 1}
+                    onChange={(e) => {
+                      const parsed = Number(e.target.value);
+                      updateDraft((d) => ({
+                        ...d,
+                        outletCount: Number.isInteger(parsed) && parsed >= 1 ? parsed : 1,
+                        channel: 'web_voice',
+                      }));
+                    }}
+                    disabled={submitting}
+                    className="w-full rounded-xl border border-white/15 bg-black/50 px-3 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-500/60 focus:outline-none"
+                  />
+                </div>
+                <input
+                  type="tel"
+                  aria-label="Mobile Number"
+                  placeholder="10-digit Indian Mobile Number"
+                  value={draft.mobileNumber}
+                  onChange={(e) =>
+                    updateDraft((d) => ({ ...d, mobileNumber: e.target.value, channel: 'web_voice' }))
+                  }
+                  disabled={submitting}
+                  className="w-full rounded-xl border border-white/15 bg-black/50 px-3 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-500/60 focus:outline-none"
+                />
+                <label className="flex items-start gap-2 text-[11px] text-zinc-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.contactConsent === 'GRANTED'}
+                    onChange={(e) =>
+                      updateDraft((d) => ({
+                        ...d,
+                        contactConsent: e.target.checked ? 'GRANTED' : 'NOT_ASKED',
+                        channel: 'web_voice',
+                      }))
+                    }
+                    disabled={submitting}
+                    className="mt-0.5 rounded border-white/20 bg-black/60 text-amber-500 focus:ring-amber-500"
+                  />
+                  <span>
+                    I explicitly consent to BhojanOS contacting me via phone or WhatsApp for a product demo.
+                  </span>
+                </label>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full rounded-xl bg-amber-500 py-2 text-xs font-bold text-black transition hover:bg-amber-400 disabled:opacity-50"
+                >
+                  {submitting ? 'Saving Demo Request…' : 'Confirm & Save Demo Request'}
+                </button>
+              </form>
+            )}
+
             {step === 'submitted' && (
               <div className="flex items-center gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300">
                 <CheckCircle2 size={16} className="shrink-0" />
@@ -774,7 +949,7 @@ export function SamvaadSalesAssistant() {
                 <div>{errorMessage}</div>
                 <button
                   type="button"
-                  onClick={() => void submitFinalLead(draft)}
+                  onClick={() => void submitFinalLead(draftRef.current)}
                   className="mt-1.5 font-bold underline"
                 >
                   Retry submission

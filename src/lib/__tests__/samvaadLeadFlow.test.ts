@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  buildVoiceCompletionPayload,
   buildWebsiteLeadPayload,
   createInitialSamvaadDraft,
   deriveFeaturesForPainPoint,
@@ -11,7 +12,10 @@ import {
   getStepPrompt,
   mapLanguageToSarvamName,
   normalizeIndianMobile,
+  postWebsiteSamvaadLead,
+  prepareVoiceEndRecoveryState,
   SAMVAAD_LANGUAGES,
+  validateVoiceConfirmationDraft,
 } from '../../components/marketing/samvaadLeadFlow.js';
 import {
   runWithSarvamProxyFetch,
@@ -184,5 +188,94 @@ describe('Samvaad Website Lead Conversion Flow', () => {
     );
     assert.doesNotMatch(apiTs, /SARVAM_VOICE_OUTBOUND_WEBHOOK_TOKEN|SARVAM_VOICE_AGENTS_API_KEY/);
     assert.doesNotMatch(panelTs, /SARVAM_VOICE_OUTBOUND_WEBHOOK_TOKEN|SARVAM_VOICE_AGENTS_API_KEY/);
+  });
+
+  it('validates browser voice completion, requires explicit consent, and preserves interactionId without stale state', () => {
+    const incomplete = createInitialSamvaadDraft('en');
+    const incompleteCheck = validateVoiceConfirmationDraft(incomplete);
+    assert.equal(incompleteCheck.valid, false);
+    assert.ok(incompleteCheck.errors.length >= 3);
+    assert.throws(() => buildVoiceCompletionPayload(incomplete), /name is required/i);
+
+    const noConsent = createInitialSamvaadDraft('en');
+    noConsent.customerName = 'Kalyan';
+    noConsent.businessName = 'Vishwas Home Made Foods';
+    noConsent.mobileNumber = '8885668863';
+    noConsent.contactConsent = 'NOT_ASKED';
+    assert.throws(() => buildVoiceCompletionPayload(noConsent), /consent/i);
+
+    const recovery = prepareVoiceEndRecoveryState(noConsent, '20261209/80da08e2-00:36:23-aw15e9be');
+    assert.equal(recovery.shouldShowConfirmation, true);
+    assert.equal(recovery.draft.channel, 'web_voice');
+    assert.equal(recovery.draft.interactionId, '20261209/80da08e2-00:36:23-aw15e9be');
+    assert.equal(recovery.draft.contactConsent, 'NOT_ASKED');
+
+    const confirmed = {
+      ...recovery.draft,
+      city: 'Tirupati',
+      outletCount: 5,
+      contactConsent: 'GRANTED' as const,
+    };
+    const payload = buildVoiceCompletionPayload(confirmed, '20261209/80da08e2-00:36:23-aw15e9be');
+    assert.equal(payload.channel, 'web_voice');
+    assert.equal(payload.source, 'bhojanos_website');
+    assert.equal(payload.interactionId, '20261209/80da08e2-00:36:23-aw15e9be');
+    assert.equal(payload.mobileNumber, '+918885668863');
+    assert.equal(payload.contactConsent, 'GRANTED');
+
+    const root = path.resolve(process.cwd());
+    const widget = fs.readFileSync(
+      path.join(root, 'src/components/marketing/SamvaadSalesAssistant.tsx'),
+      'utf8',
+    );
+    assert.match(widget, /draftRef/);
+    assert.match(widget, /openVoiceRecoveryFromLatest/);
+    assert.match(widget, /samvaad-voice-recovery-form/);
+  });
+
+  it('handles transient server errors without false success and treats 409 duplicate retry cleanly', async () => {
+    const originalFetch = globalThis.fetch;
+    let attempt = 0;
+    globalThis.fetch = (async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Response(JSON.stringify({ success: false, error: 'Service temporarily unavailable' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (attempt === 2) {
+        return new Response(JSON.stringify({ success: true, leadId: 'lead_voice_123', status: 'NEW' }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          success: false,
+          duplicate: true,
+          leadId: 'lead_voice_123',
+          status: 'NEW',
+          error: 'Duplicate lead: interactionId already registered.',
+        }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    try {
+      await assert.rejects(
+        () => postWebsiteSamvaadLead('https://manaintibojanam-backend.onrender.com', { customerName: 'Kalyan' }),
+        /Service temporarily unavailable/,
+      );
+      const created = await postWebsiteSamvaadLead('https://manaintibojanam-backend.onrender.com', { customerName: 'Kalyan' });
+      assert.equal(created.success, true);
+      assert.equal(created.leadId, 'lead_voice_123');
+
+      const duplicateRetry = await postWebsiteSamvaadLead('https://manaintibojanam-backend.onrender.com', { customerName: 'Kalyan' });
+      assert.equal(duplicateRetry.success, true);
+      assert.equal(duplicateRetry.leadId, 'lead_voice_123');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

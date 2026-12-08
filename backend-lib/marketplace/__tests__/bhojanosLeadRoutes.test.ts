@@ -539,4 +539,55 @@ describe('Samvaad Webhook, Website Complete Proxy, Funnel & Super Admin Lead Upd
       close();
     }
   });
+
+  it('enforces x-bhojanos-lead-key (401/503) on samvaad-webhook and prevents duplicate leads across tool and website fallback', async () => {
+    const unconfigured = await startTestServer('');
+    try {
+      const res503 = await fetch(`${unconfigured.baseUrl}/api/public/leads/samvaad-webhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-bhojanos-lead-key': 'any' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(res503.status, 503);
+    } finally {
+      unconfigured.close();
+    }
+
+    const { store, baseUrl, close } = await startTestServer('secret-lead-key');
+    try {
+      const res401 = await fetch(`${baseUrl}/api/public/leads/samvaad-webhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-bhojanos-lead-key': 'wrong-key' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(res401.status, 401);
+
+      const sharedInteractionId = '20261209/80da08e2-00:36:23-shared-test';
+      const first = await fetch(`${baseUrl}/api/public/leads/bhojanos`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-bhojanos-lead-key': 'secret-lead-key',
+        },
+        body: JSON.stringify(validPayload({ interactionId: sharedInteractionId })),
+      });
+      assert.equal(first.status, 201);
+      const firstBody = await first.json();
+
+      const fallbackRetry = await fetch(`${baseUrl}/api/public/samvaad/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          validPayload({ interactionId: sharedInteractionId, channel: 'web_voice' }),
+        ),
+      });
+      assert.equal(fallbackRetry.status, 409);
+      const retryBody = await fallbackRetry.json();
+      assert.equal(retryBody.duplicate, true);
+      assert.equal(retryBody.leadId, firstBody.leadId);
+      assert.equal(store.size, 1);
+    } finally {
+      close();
+    }
+  });
 });

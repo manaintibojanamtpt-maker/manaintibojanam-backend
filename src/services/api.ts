@@ -1275,18 +1275,10 @@ function resolvePublicApiBase(): string {
   return API_BASE_URL;
 }
 
-export const submitWebsiteSamvaadLead = async (payload: Record<string, unknown>) => {
-  const res = await fetch(`${resolvePublicApiBase()}/api/public/samvaad/complete`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || data.success === false) {
-    throw new Error(data.error || 'Unable to register demo request.');
-  }
-  return data as { success: true; leadId: string; status: string };
-};
+import { postWebsiteSamvaadLead } from '../components/marketing/samvaadLeadFlow';
+
+export const submitWebsiteSamvaadLead = async (payload: Record<string, unknown>) =>
+  postWebsiteSamvaadLead(resolvePublicApiBase(), payload);
 
 export const trackLeadFunnelEvent = async (
   event:
