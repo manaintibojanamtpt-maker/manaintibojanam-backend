@@ -6,6 +6,11 @@ import {
   evaluateExplicitConsent,
   mapSamvaadVariablesToLeadPayload,
 } from './samvaadPayloadMapper.js';
+import {
+  AUTOMATED_VOICE_CALL_CONSENT_VERSION,
+  AUTOMATED_VOICE_CALL_PURPOSE,
+  evaluateAutomatedVoiceCallConsent,
+} from './automatedVoiceConsentEvaluator.js';
 
 export type RequireSuperadminFn = (req: Request, res: Response, next: () => void) => void | Promise<void>;
 
@@ -14,6 +19,7 @@ export interface BhojanosLeadRoutesOptions {
   fieldValue: typeof FieldValue;
   requireSuperadmin?: RequireSuperadminFn;
   onLeadCreated?: (leadDoc: Record<string, unknown>) => Promise<void> | void;
+  onLeadUpdated?: (leadId: string) => Promise<void> | void;
   log?: (level: 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
 }
 
@@ -196,12 +202,49 @@ export async function createBhojanosLead(
     typeof body.automatedVoiceCallConsent === 'string'
       ? body.automatedVoiceCallConsent.trim().toUpperCase()
       : '';
-  const automatedVoiceCallConsent =
-    rawAutoVoiceConsent === 'GRANTED'
-      ? 'GRANTED'
-      : rawAutoVoiceConsent === 'DECLINED'
-        ? 'DECLINED'
-        : 'NOT_ASKED';
+  const hasExplicitEvidenceObj =
+    body.automatedVoiceCallConsentEvidence &&
+    typeof body.automatedVoiceCallConsentEvidence === 'object';
+  const rawAutoSource = trimString(body.automatedVoiceCallConsentSource, 120) ?? null;
+  const normalizedAutoSource =
+    rawAutoSource && rawAutoSource.toLowerCase().includes('website')
+      ? 'website'
+      : rawAutoSource === 'manual'
+        ? 'manual'
+        : rawAutoSource
+          ? 'inbound_voice'
+          : null;
+
+  const evaluatedAuto = hasExplicitEvidenceObj
+    ? {
+        status:
+          rawAutoVoiceConsent === 'GRANTED'
+            ? ('GRANTED' as const)
+            : rawAutoVoiceConsent === 'REVOKED' || rawAutoVoiceConsent === 'DECLINED'
+              ? ('REVOKED' as const)
+              : ('NOT_ASKED' as const),
+        source: normalizedAutoSource,
+        textVersion:
+          trimString(body.automatedVoiceCallConsentTextVersion, 64) ??
+          AUTOMATED_VOICE_CALL_CONSENT_VERSION,
+        purpose:
+          trimString(body.automatedVoiceCallPurpose, 200) ??
+          AUTOMATED_VOICE_CALL_PURPOSE,
+        evidence: body.automatedVoiceCallConsentEvidence,
+      }
+    : evaluateAutomatedVoiceCallConsent({
+        rawConsent: body.automatedVoiceCallConsent,
+        rawSource: body.automatedVoiceCallConsentSource ?? body.source ?? body.channel,
+        rawQuestionAsked: body.automatedVoiceCallConsentQuestion,
+        rawCustomerResponse: body.automatedVoiceCallConsentResponse,
+        rawTranscript: body.interactionTranscript ?? body.interaction_transcript,
+        rawLanguage: body.language ?? body.preferredLanguage,
+        doNotCallRequested: body.doNotCallRequested,
+        interactionId,
+        nowIso,
+      });
+
+  const automatedVoiceCallConsent = evaluatedAuto.status;
 
   const leadDoc = {
     leadId,
@@ -228,14 +271,14 @@ export async function createBhojanosLead(
       purpose: 'BhojanOS sales and onboarding assistant follow-up',
     },
     automatedVoiceCallConsent,
-    automatedVoiceCallConsentAt: automatedVoiceCallConsent === 'GRANTED' ? nowIso : null,
-    automatedVoiceCallConsentSource:
-      trimString(body.automatedVoiceCallConsentSource, 120) ?? null,
+    automatedVoiceCallConsentAt: automatedVoiceCallConsent !== 'NOT_ASKED' ? nowIso : null,
+    automatedVoiceCallConsentSource: evaluatedAuto.source ?? normalizedAutoSource,
     automatedVoiceCallConsentTextVersion:
-      trimString(body.automatedVoiceCallConsentTextVersion, 64) ?? null,
+      automatedVoiceCallConsent !== 'NOT_ASKED' ? evaluatedAuto.textVersion : null,
     automatedVoiceCallPurpose:
-      trimString(body.automatedVoiceCallPurpose, 200) ?? null,
-    doNotCall: false,
+      automatedVoiceCallConsent !== 'NOT_ASKED' ? evaluatedAuto.purpose : null,
+    automatedVoiceCallConsentEvidence: evaluatedAuto.evidence ?? null,
+    doNotCall: automatedVoiceCallConsent === 'REVOKED',
     preferredContactTime: trimString(body.preferredContactTime, 100) ?? null,
     leadTemperature: rawTemp ?? null,
     leadSummary: trimString(body.leadSummary, 2000) ?? null,
@@ -439,6 +482,43 @@ export function registerBhojanosLeadRoutes(
       mapped as unknown as Record<string, unknown>,
       { correlationId, log: options.log, onLeadCreated: options.onLeadCreated },
     );
+
+    if (
+      result.status === 409 &&
+      result.body.duplicate === true &&
+      typeof result.body.leadId === 'string' &&
+      (mapped.automatedVoiceCallConsent === 'GRANTED' ||
+        mapped.automatedVoiceCallConsent === 'REVOKED')
+    ) {
+      const existingLeadId = result.body.leadId;
+      const existingRef = db.collection('salesPipeline').doc(existingLeadId);
+      const nowIso = new Date().toISOString();
+      const consentPatch: Record<string, unknown> = {
+        automatedVoiceCallConsent: mapped.automatedVoiceCallConsent,
+        automatedVoiceCallConsentAt: nowIso,
+        automatedVoiceCallConsentSource: mapped.automatedVoiceCallConsentSource ?? 'inbound_voice',
+        automatedVoiceCallConsentTextVersion: mapped.automatedVoiceCallConsentTextVersion,
+        automatedVoiceCallPurpose: mapped.automatedVoiceCallPurpose,
+        automatedVoiceCallConsentEvidence: mapped.automatedVoiceCallConsentEvidence ?? null,
+        updatedAt: options.fieldValue.serverTimestamp(),
+      };
+      if (mapped.automatedVoiceCallConsent === 'REVOKED') {
+        consentPatch.doNotCall = true;
+      }
+      if (typeof existingRef.set === 'function') {
+        await existingRef.set(consentPatch, { merge: true });
+      }
+      if (options.onLeadUpdated) {
+        void Promise.resolve(options.onLeadUpdated(existingLeadId)).catch((err: unknown) => {
+          options.log?.('warn', 'onLeadUpdated hook failed (non-blocking)', {
+            correlationId,
+            leadId: existingLeadId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      }
+    }
+
     return res.status(result.status).json(result.body);
   });
 

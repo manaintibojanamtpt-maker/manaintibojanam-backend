@@ -544,3 +544,73 @@ export async function reconcileOutboundJobFromWebhook(
 
   return { finalJobStatus };
 }
+
+export async function reEvaluateAndEnqueueOutboundJob(
+  db: Firestore,
+  fieldValue: typeof FieldValue,
+  leadId: string,
+  options?: {
+    nowMs?: number;
+    config?: OutboundQueueConfig;
+    onJobQueued?: () => Promise<void> | void;
+    log?: (level: 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
+  },
+): Promise<{ enqueued: boolean; cancelled?: boolean; duplicate?: boolean; jobId?: string; status?: OutboundCallJobStatus; reason?: string }> {
+  const cleanLeadId = leadId.trim();
+  if (!cleanLeadId) return { enqueued: false, reason: 'MISSING_LEAD_ID' };
+
+  const leadRef = db.collection('salesPipeline').doc(cleanLeadId);
+  const leadSnap = await leadRef.get();
+  if (!leadSnap.exists) return { enqueued: false, reason: 'LEAD_NOT_FOUND' };
+
+  const leadData = {
+    leadId: cleanLeadId,
+    ...(leadSnap.data() ?? {}),
+  } as Record<string, unknown>;
+
+  const autoConsent = String(leadData.automatedVoiceCallConsent || '').trim().toUpperCase();
+  if (leadData.doNotCall === true || autoConsent === 'REVOKED') {
+    const jobsCol = db.collection('outboundCallJobs');
+    if (typeof (jobsCol as any).where === 'function') {
+      const snap = await jobsCol.where('leadId', '==', cleanLeadId).limit(10).get();
+      for (const docSnap of snap.docs) {
+        const jobData = docSnap.data() as OutboundCallJobRecord;
+        if (jobData.status === 'PENDING' || jobData.status === 'QUEUED') {
+          await docSnap.ref.update({
+            status: 'DO_NOT_CALL',
+            consentStatus: 'REVOKED',
+            lastError: 'Consent revoked or DO_NOT_CALL enabled.',
+            leaseOwner: null,
+            leaseExpiresAtMs: 0,
+            updatedAt: fieldValue.serverTimestamp(),
+          });
+        }
+      }
+    }
+    if (typeof leadRef.set === 'function') {
+      await leadRef.set(
+        {
+          outboundCallStatus: 'DO_NOT_CALL',
+          updatedAt: fieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+    return { enqueued: false, cancelled: true, reason: 'DO_NOT_CALL_OR_REVOKED' };
+  }
+
+  const res = await enqueueOutboundCallJobIfEligible(db, fieldValue, leadData, {
+    nowMs: options?.nowMs,
+    config: options?.config,
+    log: options?.log,
+  });
+  if (res.enqueued && res.status === 'QUEUED' && options?.onJobQueued) {
+    void Promise.resolve(options.onJobQueued()).catch((err: unknown) => {
+      options?.log?.('warn', 'onJobQueued trigger failed (non-blocking)', {
+        leadId: cleanLeadId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }
+  return res;
+}

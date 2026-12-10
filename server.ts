@@ -88,6 +88,7 @@ import {
 import {
   enqueueOutboundCallJobIfEligible,
   processDueOutboundCallJobs,
+  reEvaluateAndEnqueueOutboundJob,
 } from "./backend-lib/marketplace/outboundCallQueueService.js";
 import {
   createQuotaBackoffTracker,
@@ -3618,6 +3619,17 @@ const runAutomatedOutboundCallWorker = async () => {
   });
 };
 
+const handleLeadUpdatedForOutbound = async (leadId: string) => {
+  await reEvaluateAndEnqueueOutboundJob(db, FieldValue, leadId, {
+    onJobQueued: () => runAutomatedOutboundCallWorker(),
+    log: (level, message, meta) => {
+      if (level === "info") logger.info({ message, ...meta });
+      else if (level === "warn") logger.warn({ message, ...meta });
+      else logger.error({ message, ...meta });
+    },
+  });
+};
+
 registerBhojanosLeadRoutes(app, db, {
   fieldValue: FieldValue,
   requireSuperadmin,
@@ -3633,6 +3645,7 @@ registerBhojanosLeadRoutes(app, db, {
       await runAutomatedOutboundCallWorker();
     }
   },
+  onLeadUpdated: handleLeadUpdatedForOutbound,
   log: (level, message, meta) => {
     if (level === "info") logger.info({ message, ...meta });
     else if (level === "warn") logger.warn({ message, ...meta });
@@ -3642,6 +3655,19 @@ registerBhojanosLeadRoutes(app, db, {
 registerSarvamVoiceAgentRoutes(app, db, {
   fieldValue: FieldValue,
   requireSuperadmin,
+  onLeadCreated: async (leadDoc) => {
+    const enqueued = await enqueueOutboundCallJobIfEligible(db, FieldValue, leadDoc, {
+      log: (level, message, meta) => {
+        if (level === "info") logger.info({ message, ...meta });
+        else if (level === "warn") logger.warn({ message, ...meta });
+        else logger.error({ message, ...meta });
+      },
+    });
+    if (enqueued.enqueued && enqueued.status === "QUEUED") {
+      await runAutomatedOutboundCallWorker();
+    }
+  },
+  onLeadUpdated: handleLeadUpdatedForOutbound,
   log: (level, message, meta) => {
     if (level === "info") logger.info({ message, ...meta });
     else if (level === "warn") logger.warn({ message, ...meta });

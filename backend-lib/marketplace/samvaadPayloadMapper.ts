@@ -5,6 +5,13 @@
  * lead-registration schema and enforces explicit affirmative consent rules.
  */
 
+import {
+  evaluateAutomatedVoiceCallConsent,
+  type AutomatedVoiceConsentEvidence,
+  type AutomatedVoiceConsentSource,
+  type AutomatedVoiceConsentStatus,
+} from './automatedVoiceConsentEvaluator.js';
+
 export type NormalizedConsent = 'GRANTED' | 'DECLINED' | 'NOT_ASKED';
 
 const AFFIRMATIVE_CONSENT_PHRASES = new Set([
@@ -73,6 +80,11 @@ export interface MappedSamvaadLeadPayload {
   mobileNumber?: unknown;
   contactPreference?: unknown;
   contactConsent: NormalizedConsent;
+  automatedVoiceCallConsent: AutomatedVoiceConsentStatus;
+  automatedVoiceCallConsentSource: AutomatedVoiceConsentSource;
+  automatedVoiceCallConsentTextVersion: string | null;
+  automatedVoiceCallPurpose: string | null;
+  automatedVoiceCallConsentEvidence: AutomatedVoiceConsentEvidence | null;
   preferredContactTime?: unknown;
   leadTemperature?: unknown;
   leadSummary?: unknown;
@@ -104,6 +116,43 @@ export function mapSamvaadVariablesToLeadPayload(
   const rawSource =
     vars.source ?? raw.source ?? 'sarvam_samvaad';
 
+  const autoConsentResult = evaluateAutomatedVoiceCallConsent({
+    rawConsent:
+      vars.automatedVoiceCallConsent ??
+      vars.automated_voice_call_consent ??
+      vars.aiCallConsent ??
+      vars.ai_call_consent ??
+      raw.automatedVoiceCallConsent ??
+      raw.automated_voice_call_consent,
+    rawSource:
+      vars.automatedVoiceCallConsentSource ??
+      vars.automated_voice_call_consent_source ??
+      rawChannel,
+    rawQuestionAsked:
+      vars.automatedVoiceCallConsentQuestion ??
+      vars.automated_voice_call_consent_question ??
+      vars.consentQuestion ??
+      vars.consent_question,
+    rawCustomerResponse:
+      vars.automatedVoiceCallConsentResponse ??
+      vars.automated_voice_call_consent_response ??
+      vars.consentResponse ??
+      vars.consent_response,
+    rawTranscript:
+      raw.interaction_transcript ??
+      raw.interactionTranscript ??
+      vars.interaction_transcript ??
+      vars.interactionTranscript ??
+      raw.transcript,
+    rawLanguage:
+      vars.preferredLanguage ??
+      vars.preferred_language ??
+      vars.language ??
+      raw.language,
+    doNotCallRequested: vars.doNotCallRequested ?? vars.do_not_call_requested,
+    interactionId: typeof interactionId === 'string' ? interactionId : null,
+  });
+
   return {
     customerName: vars.customerName ?? vars.customer_name,
     businessName: vars.businessName ?? vars.business_name,
@@ -116,6 +165,11 @@ export function mapSamvaadVariablesToLeadPayload(
     mobileNumber: vars.mobileNumber ?? vars.mobile_number,
     contactPreference: vars.contactPreference ?? vars.contact_preference,
     contactConsent: evaluateExplicitConsent(vars.contactConsent ?? vars.contact_consent),
+    automatedVoiceCallConsent: autoConsentResult.status,
+    automatedVoiceCallConsentSource: autoConsentResult.source,
+    automatedVoiceCallConsentTextVersion: autoConsentResult.textVersion,
+    automatedVoiceCallPurpose: autoConsentResult.purpose,
+    automatedVoiceCallConsentEvidence: autoConsentResult.evidence,
     preferredContactTime: vars.preferredContactTime ?? vars.preferred_contact_time,
     leadTemperature: vars.leadTemperature ?? vars.lead_temperature,
     leadSummary: vars.leadSummary ?? vars.lead_summary ?? raw.leadSummary ?? raw.lead_summary,

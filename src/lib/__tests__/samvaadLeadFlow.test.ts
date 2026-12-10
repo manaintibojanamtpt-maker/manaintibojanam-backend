@@ -137,6 +137,9 @@ describe('Samvaad Website Lead Conversion Flow', () => {
     assert.match(leadsPanel, /Awaiting AI call/);
     assert.match(leadsPanel, /AI Outbound Qualification & Status/);
     assert.match(leadsPanel, /DO NOT CALL/);
+    assert.match(leadsPanel, /Auditable Automated-Call Consent Evidence/);
+    assert.match(leadsPanel, /Queue Diagnostic:/);
+    assert.match(leadsPanel, /getOutboundBlockingReason/);
     assert.match(widget, /samvaad-automated-voice-consent/);
   });
 

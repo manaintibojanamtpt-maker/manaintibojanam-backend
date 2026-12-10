@@ -109,6 +109,28 @@ function pct(num: number, den: number): string {
   return `${Math.round((num / den) * 100)}%`;
 }
 
+export function getOutboundBlockingReason(lead: any): string | null {
+  if (!lead) return null;
+  if (lead.doNotCall === true) return 'Do Not Call enabled.';
+  const autoConsent = String(lead.automatedVoiceCallConsent || 'NOT_ASKED').toUpperCase();
+  if (autoConsent === 'REVOKED' || autoConsent === 'DECLINED') {
+    return 'Automated AI call consent revoked.';
+  }
+  if (autoConsent !== 'GRANTED') {
+    return 'Automated AI consent not obtained (NOT_ASKED). General contact consent alone does not authorize AI calls.';
+  }
+  const phone = lead.mobileNumber || lead.phone || lead.contact?.phone || '';
+  if (!phone) return 'Invalid or missing phone number.';
+  const outSt = String(lead.outboundCallStatus || 'NOT_QUEUED').toUpperCase();
+  if (outSt === 'PENDING') {
+    return 'Calling window not open (09:00–18:00 IST) or retry scheduled.';
+  }
+  if (outSt === 'NOT_QUEUED' && !lead.automatedVoiceCallConsentEvidence && lead.automatedVoiceCallConsentSource === 'inbound_voice') {
+    return 'Consent evidence unavailable for inbound voice call.';
+  }
+  return null;
+}
+
 export const SuperAdminLeadsPanel: React.FC<SuperAdminLeadsPanelProps> = ({
   leads,
   leadFunnel,
@@ -570,7 +592,22 @@ export const SuperAdminLeadsPanel: React.FC<SuperAdminLeadsPanelProps> = ({
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-gray-300">
                 <div>AI Outbound Status: <strong className="text-white">{selectedLead.outboundCallStatus || 'NOT_QUEUED'}</strong></div>
-                <div>Auto-Call Consent: <strong className={selectedLead.automatedVoiceCallConsent === 'GRANTED' ? 'text-emerald-300' : 'text-amber-300'}>{selectedLead.automatedVoiceCallConsent || 'NOT_ASKED'}</strong></div>
+                <div>
+                  Auto-Call Consent:{' '}
+                  <strong
+                    className={
+                      selectedLead.automatedVoiceCallConsent === 'GRANTED'
+                        ? 'text-emerald-300'
+                        : selectedLead.automatedVoiceCallConsent === 'REVOKED'
+                          ? 'text-rose-300'
+                          : 'text-amber-300'
+                    }
+                  >
+                    {selectedLead.automatedVoiceCallConsent || 'NOT_ASKED'}
+                  </strong>
+                </div>
+                <div>Auto-Consent Source: {selectedLead.automatedVoiceCallConsentSource || '—'}</div>
+                <div>Auto-Consent Time: {formatTs(selectedLead.automatedVoiceCallConsentAt)}</div>
                 <div>Attempt Count: <strong className="text-white">{selectedLead.outboundAttemptCount ?? (Array.isArray(selectedLead.callbackHistory) ? selectedLead.callbackHistory.length : 0)}</strong></div>
                 <div>Last Attempt: {selectedLead.lastOutboundAttemptAtMs ? formatTs(new Date(selectedLead.lastOutboundAttemptAtMs).toISOString()) : '—'}</div>
                 <div>Qualification Status: <strong className="text-white">{selectedLead.qualificationStatus || selectedLead.aiQualification?.qualificationStatus || '—'}</strong></div>
@@ -580,6 +617,34 @@ export const SuperAdminLeadsPanel: React.FC<SuperAdminLeadsPanelProps> = ({
                 <div>Decision Maker: {typeof selectedLead.aiQualification?.decisionMaker === 'boolean' ? (selectedLead.aiQualification.decisionMaker ? 'Yes' : 'No') : '—'} · Timeline: {selectedLead.aiQualification?.purchaseTimeline || '—'}</div>
                 <div>Budget Range: {selectedLead.aiQualification?.budgetRange || '—'} · Language: {selectedLead.aiQualification?.preferredLanguage || '—'}</div>
               </div>
+              {getOutboundBlockingReason(selectedLead) && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
+                  <strong>Queue Diagnostic:</strong> {getOutboundBlockingReason(selectedLead)}
+                </div>
+              )}
+              {selectedLead.automatedVoiceCallConsentEvidence && (
+                <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-2.5 text-[11px] text-gray-200 space-y-1">
+                  <div className="text-[10px] font-bold uppercase text-emerald-300">
+                    Auditable Automated-Call Consent Evidence
+                  </div>
+                  <div>
+                    <span className="text-gray-400">Question:</span>{' '}
+                    {selectedLead.automatedVoiceCallConsentEvidence.questionAsked || '—'}
+                  </div>
+                  <div>
+                    <span className="text-gray-400">Customer Response:</span>{' '}
+                    <strong className="text-white">
+                      {selectedLead.automatedVoiceCallConsentEvidence.customerResponse || '—'}
+                    </strong>
+                  </div>
+                  <div className="text-gray-400">
+                    Language: {selectedLead.automatedVoiceCallConsentEvidence.detectedLanguage || '—'} · Interaction:{' '}
+                    <span className="font-mono">
+                      {selectedLead.automatedVoiceCallConsentEvidence.interactionId || selectedLead.interactionId || '—'}
+                    </span>
+                  </div>
+                </div>
+              )}
               {selectedLead.aiQualification?.currentWorkflow && (
                 <div className="text-gray-300">Current Workflow: {selectedLead.aiQualification.currentWorkflow}</div>
               )}

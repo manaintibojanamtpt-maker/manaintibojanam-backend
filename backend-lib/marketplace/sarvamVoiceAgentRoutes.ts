@@ -374,6 +374,8 @@ export interface SarvamVoiceAgentRoutesOptions {
   config?: SarvamVoiceAgentConfig;
   fieldValue: typeof FieldValue;
   requireSuperadmin?: RequireSuperadminFn;
+  onLeadCreated?: (leadDoc: Record<string, unknown>) => Promise<void> | void;
+  onLeadUpdated?: (leadId: string) => Promise<void> | void;
   fetchFn?: typeof fetch;
   nowMs?: () => number;
   log?: (level: 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
@@ -652,13 +654,39 @@ export function registerSarvamVoiceAgentRoutes(
       const existingRef = db.collection('salesPipeline').doc(deterministicId);
       const existingSnap = await existingRef.get();
       if (existingSnap.exists) {
+        const enrichPatch: Record<string, unknown> = {
+          callStatus: callStatusRaw,
+          callDuration: duration,
+          updatedAt: options.fieldValue.serverTimestamp(),
+        };
+        if (deploymentId) enrichPatch.deploymentId = deploymentId;
+        if (transcript !== null) enrichPatch.interactionTranscript = transcript;
+        if (
+          mapped.automatedVoiceCallConsent === 'GRANTED' ||
+          mapped.automatedVoiceCallConsent === 'REVOKED'
+        ) {
+          enrichPatch.automatedVoiceCallConsent = mapped.automatedVoiceCallConsent;
+          enrichPatch.automatedVoiceCallConsentAt = new Date(nowFn()).toISOString();
+          enrichPatch.automatedVoiceCallConsentSource =
+            mapped.automatedVoiceCallConsentSource ?? 'inbound_voice';
+          enrichPatch.automatedVoiceCallConsentTextVersion =
+            mapped.automatedVoiceCallConsentTextVersion;
+          enrichPatch.automatedVoiceCallPurpose = mapped.automatedVoiceCallPurpose;
+          enrichPatch.automatedVoiceCallConsentEvidence =
+            mapped.automatedVoiceCallConsentEvidence ?? null;
+          if (mapped.automatedVoiceCallConsent === 'REVOKED') {
+            enrichPatch.doNotCall = true;
+          }
+        }
         if (typeof existingRef.update === 'function') {
-          await existingRef.update({
-            deploymentId: deploymentId ?? undefined,
-            callStatus: callStatusRaw,
-            callDuration: duration,
-            interactionTranscript: transcript ?? undefined,
-            updatedAt: options.fieldValue.serverTimestamp(),
+          await existingRef.update(enrichPatch);
+        }
+        if (options.onLeadUpdated) {
+          void Promise.resolve(options.onLeadUpdated(deterministicId)).catch((err: unknown) => {
+            options.log?.('warn', 'onLeadUpdated hook failed (non-blocking)', {
+              leadId: deterministicId,
+              error: err instanceof Error ? err.message : String(err),
+            });
           });
         }
         return res.status(200).json({
@@ -683,6 +711,7 @@ export function registerSarvamVoiceAgentRoutes(
       {
         correlationId: `sarvam-${interactionId || randomUUID()}`,
         log: options.log,
+        onLeadCreated: options.onLeadCreated,
       },
     );
 
