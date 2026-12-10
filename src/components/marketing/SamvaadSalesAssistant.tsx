@@ -625,19 +625,15 @@ export function SamvaadSalesAssistant() {
           onClick={handleOpen}
           data-testid="samvaad-launcher"
           aria-label="Talk to BhojanOS"
-          className="fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom))] right-[calc(1.25rem+env(safe-area-inset-right))] z-[90] flex items-center gap-3 rounded-full bg-gradient-to-r from-[#D97706] to-[#F59E0B] px-4 py-3 text-black shadow-[0_14px_40px_-10px_rgba(245,158,11,0.55)] transition hover:scale-[1.03] active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+          className="group fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom))] right-[calc(1.25rem+env(safe-area-inset-right))] z-[90] flex items-center gap-2.5 rounded-full border border-white/15 bg-[#111114]/90 px-4 py-2.5 text-zinc-100 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.75)] backdrop-blur-xl transition-all duration-200 hover:border-amber-500/45 hover:bg-[#16161a] active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
         >
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/15">
-            <Sparkles size={17} />
+          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/30 transition-colors group-hover:bg-amber-500/20">
+            <Mic size={14} strokeWidth={2.2} />
           </span>
-          <span className="text-left leading-tight">
-            <span className="block text-xs font-black tracking-tight sm:text-sm">
-              {copy.widgetTitle}
-            </span>
-            <span className="hidden text-[10px] font-semibold text-black/80 sm:block">
-              AI Sales & Onboarding
-            </span>
+          <span className="text-xs font-semibold tracking-tight text-zinc-100 sm:text-[13px]">
+            {copy.widgetTitle}
           </span>
+          <span className="h-1.5 w-1.5 rounded-full bg-amber-400/90" aria-hidden="true" />
         </button>
       )}
 
