@@ -7,6 +7,7 @@
     <meta name="description" content="BhojanOS is the direct online ordering system and restaurant software platform. Accept online orders, manage your kitchen, eliminate 30% marketplace commissions, and own your customer data." />
     <meta name="keywords" content="restaurant online ordering system, direct ordering platform for restaurants, restaurant ordering software, restaurant management software, digital menu, QR ordering, WhatsApp ordering, restaurant delivery management" />
     <meta name="theme-color" content="#030303" />
+    <script>document.documentElement.classList.add('js-booting');</script>
 
     <!-- Canonical URL -->
     <link rel="canonical" href="https://www.bhojanos.com/" />
@@ -171,6 +172,26 @@
         color: #fff;
         font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         -webkit-font-smoothing: antialiased;
+      }
+      html.js-booting, html.js-booting body {
+        background-color: #070504 !important;
+        color: #fff !important;
+      }
+      html.js-booting .seo-shell {
+        display: none !important;
+      }
+      #boot-fallback {
+        display: none;
+      }
+      html.js-booting #boot-fallback {
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 0.75rem;
+        background-color: #070504;
+        color: #FFFAF3;
       }
       a { color: inherit; text-decoration: none; }
       .seo-shell {
@@ -358,6 +379,10 @@
   </head>
   <body>
     <div id="root">
+      <div id="boot-fallback" aria-hidden="true">
+        <div style="font-size:1.25rem;font-weight:800;letter-spacing:-0.02em;">Bhojan<span style="color:#FF7A00;">OS</span></div>
+        <div style="width:24px;height:24px;border:2px solid rgba(255,122,0,0.25);border-top-color:#FF7A00;border-radius:9999px;"></div>
+      </div>
       <!-- Semantic Static Shell for Instant Crawlability & Immediate Rendering -->
       <div class="seo-shell">
         <header class="seo-header">

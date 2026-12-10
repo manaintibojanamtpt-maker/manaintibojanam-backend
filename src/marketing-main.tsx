@@ -22,6 +22,7 @@ async function start() {
   if (!rootEl) return;
 
   document.getElementById('boot-fallback')?.remove();
+  document.documentElement.classList.remove('js-booting');
 
   ReactDOM.createRoot(rootEl).render(
     <React.StrictMode>
