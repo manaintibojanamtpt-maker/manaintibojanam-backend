@@ -9,6 +9,13 @@ import {
   type RequireSuperadminFn,
 } from './bhojanosLeadRoutes.js';
 import { mapSamvaadVariablesToLeadPayload } from './samvaadPayloadMapper.js';
+import { parseSarvamOutboundVariables } from './sarvamOutboundAgentPrompt.js';
+import {
+  evaluateOutboundCallEligibility,
+  processDueOutboundCallJobs,
+  reconcileOutboundJobFromWebhook,
+  type DispatchAttemptResult,
+} from './outboundCallQueueService.js';
 
 export const DEFAULT_SARVAM_VOICE_CONFIG = {
   orgId: '01a08039-1e39-7463-9122-ce4e92095a08',
@@ -223,6 +230,79 @@ export function buildSarvamOutboundCallRequest(params: {
   };
 
   return { endpoint, body };
+}
+
+export async function dispatchSarvamOutboundCall(params: {
+  config: SarvamVoiceAgentConfig;
+  userPhoneNumber: string;
+  leadId: string;
+  fetchImpl?: typeof fetch;
+}): Promise<DispatchAttemptResult> {
+  const { config, userPhoneNumber, leadId, fetchImpl = fetch } = params;
+  if (!config.apiKey) {
+    return {
+      ok: false,
+      error: 'Sarvam Voice Agents API key is not configured on the server.',
+      missingConfig: true,
+    };
+  }
+  if (!(config.outboundWebhookToken || '').trim()) {
+    return {
+      ok: false,
+      error: 'SARVAM_VOICE_OUTBOUND_WEBHOOK_TOKEN is not configured on the server.',
+      missingConfig: true,
+    };
+  }
+  if (!config.connectionId || !config.agentPhoneNumber || !config.agentId) {
+    return {
+      ok: false,
+      error: 'Sarvam telephony connection, agent phone number, or agent ID is missing.',
+      missingConfig: true,
+    };
+  }
+
+  const outboundReq = buildSarvamOutboundCallRequest({
+    config,
+    userPhoneNumber,
+    leadId,
+  });
+
+  try {
+    const upstreamRes = await fetchImpl(outboundReq.endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-API-Key': config.apiKey,
+      },
+      body: JSON.stringify(outboundReq.body),
+    });
+    const rawText = await upstreamRes.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+    } catch {
+      parsed = {};
+    }
+    if (!upstreamRes.ok) {
+      const normalizedErr = extractSarvamProviderError(parsed);
+      return {
+        ok: false,
+        error: normalizedErr.message,
+        retryable: upstreamRes.status >= 500 || upstreamRes.status === 429,
+      };
+    }
+    const attemptId =
+      (typeof parsed.attempt_id === 'string' && parsed.attempt_id) ||
+      (typeof parsed.id === 'string' && parsed.id) ||
+      `att_${randomUUID()}`;
+    return { ok: true, attemptId };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Failed to connect to Sarvam Outbounds API.',
+      retryable: true,
+    };
+  }
 }
 
 export interface WebhookSignatureCheckResult {
@@ -709,6 +789,15 @@ export function registerSarvamVoiceAgentRoutes(
           ? payload.failure_reason.trim().slice(0, 500)
           : null;
       const transcript = payload.interaction_transcript ?? null;
+      const rawFinalVars =
+        (payload.final_agent_variables && typeof payload.final_agent_variables === 'object'
+          ? (payload.final_agent_variables as Record<string, unknown>)
+          : null) ??
+        (payload.output_agent_variables && typeof payload.output_agent_variables === 'object'
+          ? (payload.output_agent_variables as Record<string, unknown>)
+          : null) ??
+        {};
+      const parsedVars = parseSarvamOutboundVariables(rawFinalVars);
 
       const existing = (leadSnap.data() ?? {}) as Record<string, unknown>;
       const history = Array.isArray(existing.callbackHistory)
@@ -727,11 +816,25 @@ export function registerSarvamVoiceAgentRoutes(
         });
       }
 
+      const { finalJobStatus } = await reconcileOutboundJobFromWebhook(db, options.fieldValue, {
+        leadId,
+        attemptId,
+        interactionId,
+        callStatus: normalizedStatus,
+        doNotCallRequested: parsedVars.doNotCallRequested,
+        humanAssistanceRequested: parsedVars.humanAssistanceRequested,
+        followUpRequested: parsedVars.followUpRequested,
+        preferredContactTime: parsedVars.preferredContactTime,
+        failureReason,
+        nowMs: nowFn(),
+      });
+
       const entry = {
         ...(existingIdx >= 0 ? history[existingIdx] : {}),
         attemptId,
         interactionId,
         status: normalizedStatus,
+        finalJobStatus,
         duration,
         failureReason,
         recordedAt: new Date(nowFn()).toISOString(),
@@ -742,22 +845,55 @@ export function registerSarvamVoiceAgentRoutes(
         history.push(entry);
       }
 
-      await leadRef.update({
+      const leadPatch: Record<string, unknown> = {
         lastOutboundAttemptId: attemptId,
         interactionId: interactionId ?? existing.interactionId ?? null,
         callStatus: normalizedStatus,
+        outboundCallStatus: finalJobStatus,
         callDuration: duration,
         failureReason,
         interactionTranscript: transcript ?? existing.interactionTranscript ?? null,
         callbackHistory: history.slice(-20),
+        aiQualification: parsedVars,
+        qualificationStatus: parsedVars.qualificationStatus ?? existing.qualificationStatus ?? null,
+        callDisposition: parsedVars.callDisposition ?? existing.callDisposition ?? null,
+        missingFields: parsedVars.missingFields,
+        demoRequested: parsedVars.demoRequested ?? existing.demoRequested ?? null,
+        preferredDemoDate: parsedVars.preferredDemoDate ?? existing.preferredDemoDate ?? null,
+        humanHandoffRequired:
+          parsedVars.humanAssistanceRequested === true
+            ? true
+            : Boolean(existing.humanHandoffRequired),
         updatedAt: options.fieldValue.serverTimestamp(),
-      });
+      };
+
+      if (parsedVars.summary) leadPatch.callSummary = parsedVars.summary;
+      if (parsedVars.preferredContactTime) leadPatch.preferredContactTime = parsedVars.preferredContactTime;
+      if (parsedVars.confirmedCustomerName) leadPatch.confirmedCustomerName = parsedVars.confirmedCustomerName;
+      if (parsedVars.confirmedBusinessName) leadPatch.confirmedBusinessName = parsedVars.confirmedBusinessName;
+      if (parsedVars.businessType) leadPatch.businessType = parsedVars.businessType;
+      if (parsedVars.city) leadPatch.city = parsedVars.city;
+      if (parsedVars.outletCount !== null) leadPatch.outletCount = parsedVars.outletCount;
+      if (parsedVars.currentPOS) leadPatch.currentPos = parsedVars.currentPOS;
+      if (parsedVars.primaryPainPoint) leadPatch.primaryPainPoint = parsedVars.primaryPainPoint;
+      if (parsedVars.requiredFeatures.length > 0) {
+        leadPatch.interestedFeatures = parsedVars.requiredFeatures;
+      }
+
+      if (parsedVars.doNotCallRequested === true) {
+        leadPatch.doNotCall = true;
+        leadPatch.automatedVoiceCallConsent = 'REVOKED';
+        leadPatch.outboundCallStatus = 'DO_NOT_CALL';
+      }
+
+      await leadRef.update(leadPatch);
 
       return res.status(200).json({
         success: true,
         updatedLeadId: leadId,
         attemptId,
         callStatus: normalizedStatus,
+        outboundCallStatus: leadPatch.outboundCallStatus,
         leadCreated: false,
       });
     },
@@ -795,37 +931,24 @@ export function registerSarvamVoiceAgentRoutes(
         }
 
         const lead = (snap.data() ?? {}) as Record<string, unknown>;
-        const consentStatus =
-          ((lead.consent as Record<string, unknown> | undefined)?.status as string | undefined) ||
-          (lead.contactConsent as string | undefined);
-        if (String(consentStatus || '').toUpperCase() !== 'GRANTED') {
+        const eligibility = evaluateOutboundCallEligibility(lead, nowFn());
+        if (!eligibility.eligible || !eligibility.normalizedPhone) {
+          const reason = eligibility.reason || 'INELIGIBLE';
+          const msgMap: Record<string, string> = {
+            DO_NOT_CALL: 'Outbound call denied: lead has opted out (DO_NOT_CALL).',
+            CONSENT_REVOKED: 'Outbound call denied: automatedVoiceCallConsent has been revoked.',
+            MISSING_AUTOMATED_VOICE_CONSENT:
+              'Outbound call denied: explicit automatedVoiceCallConsent=GRANTED is required.',
+            INVALID_PHONE_NUMBER: 'Lead does not have a valid mobile number.',
+            MAX_ATTEMPTS_REACHED: 'Outbound call denied: maximum call attempts reached.',
+          };
           return res.status(400).json({
             success: false,
-            error: 'Outbound call denied: lead contactConsent must be GRANTED.',
+            error: msgMap[reason] || `Outbound call denied: ${reason}`,
+            reason,
           });
         }
-
-        const statusUpper = String(lead.status || 'NEW').toUpperCase();
-        if (statusUpper === 'LOST' || statusUpper === 'NOT_QUALIFIED') {
-          return res.status(400).json({
-            success: false,
-            error: `Outbound call denied: lead status ${statusUpper} is not eligible.`,
-          });
-        }
-
-        const rawMobile =
-          (typeof lead.mobileNumber === 'string' && lead.mobileNumber) ||
-          (typeof lead.phone === 'string' && lead.phone) ||
-          (typeof (lead.contact as Record<string, unknown> | undefined)?.phone === 'string' &&
-            ((lead.contact as Record<string, unknown>).phone as string)) ||
-          '';
-        const normalizedMobile = normalizeMobileNumber(rawMobile);
-        if (!normalizedMobile) {
-          return res.status(400).json({
-            success: false,
-            error: 'Lead does not have a valid mobile number.',
-          });
-        }
+        const normalizedMobile = eligibility.normalizedPhone;
 
         const lastAttemptAtMs =
           typeof lead.lastOutboundAttemptAtMs === 'number' ? lead.lastOutboundAttemptAtMs : 0;
@@ -913,6 +1036,26 @@ export function registerSarvamVoiceAgentRoutes(
             error: 'Failed to connect to Sarvam Outbounds API.',
           });
         }
+      },
+    );
+
+    app.post(
+      '/api/platform/outbound-jobs/process',
+      options.requireSuperadmin,
+      async (_req: Request, res: Response) => {
+        const cfg = getCfg();
+        const stats = await processDueOutboundCallJobs(db, options.fieldValue, {
+          nowFn,
+          log: options.log,
+          dispatchCall: async ({ job }) =>
+            dispatchSarvamOutboundCall({
+              config: cfg,
+              userPhoneNumber: job.customerPhone,
+              leadId: job.leadId,
+              fetchImpl,
+            }),
+        });
+        return res.status(200).json({ success: true, ...stats });
       },
     );
   }

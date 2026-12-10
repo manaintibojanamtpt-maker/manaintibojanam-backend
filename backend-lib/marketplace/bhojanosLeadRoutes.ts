@@ -13,6 +13,7 @@ export interface BhojanosLeadRoutesOptions {
   leadApiKey?: string;
   fieldValue: typeof FieldValue;
   requireSuperadmin?: RequireSuperadminFn;
+  onLeadCreated?: (leadDoc: Record<string, unknown>) => Promise<void> | void;
   log?: (level: 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
 }
 
@@ -93,6 +94,7 @@ export async function createBhojanosLead(
   meta: {
     correlationId: string;
     log?: BhojanosLeadRoutesOptions['log'];
+    onLeadCreated?: BhojanosLeadRoutesOptions['onLeadCreated'];
   },
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const rawConsent = typeof body.contactConsent === 'string' ? body.contactConsent.trim().toUpperCase() : '';
@@ -190,6 +192,17 @@ export async function createBhojanosLead(
   const nowIso = new Date().toISOString();
   const leadId = interactionId ? buildDeterministicLeadId(interactionId) : `lead_${randomUUID()}`;
 
+  const rawAutoVoiceConsent =
+    typeof body.automatedVoiceCallConsent === 'string'
+      ? body.automatedVoiceCallConsent.trim().toUpperCase()
+      : '';
+  const automatedVoiceCallConsent =
+    rawAutoVoiceConsent === 'GRANTED'
+      ? 'GRANTED'
+      : rawAutoVoiceConsent === 'DECLINED'
+        ? 'DECLINED'
+        : 'NOT_ASKED';
+
   const leadDoc = {
     leadId,
     customerName,
@@ -214,6 +227,15 @@ export async function createBhojanosLead(
       grantedAt: nowIso,
       purpose: 'BhojanOS sales and onboarding assistant follow-up',
     },
+    automatedVoiceCallConsent,
+    automatedVoiceCallConsentAt: automatedVoiceCallConsent === 'GRANTED' ? nowIso : null,
+    automatedVoiceCallConsentSource:
+      trimString(body.automatedVoiceCallConsentSource, 120) ?? null,
+    automatedVoiceCallConsentTextVersion:
+      trimString(body.automatedVoiceCallConsentTextVersion, 64) ?? null,
+    automatedVoiceCallPurpose:
+      trimString(body.automatedVoiceCallPurpose, 200) ?? null,
+    doNotCall: false,
     preferredContactTime: trimString(body.preferredContactTime, 100) ?? null,
     leadTemperature: rawTemp ?? null,
     leadSummary: trimString(body.leadSummary, 2000) ?? null,
@@ -269,6 +291,16 @@ export async function createBhojanosLead(
       source: leadDoc.source,
       channel: leadDoc.channel,
     });
+
+    if (meta.onLeadCreated) {
+      void Promise.resolve(meta.onLeadCreated(leadDoc)).catch((hookErr: unknown) => {
+        meta.log?.('warn', 'onLeadCreated hook failed (non-blocking)', {
+          correlationId: meta.correlationId,
+          leadId,
+          error: hookErr instanceof Error ? hookErr.message : String(hookErr),
+        });
+      });
+    }
 
     return {
       status: 201,
@@ -359,6 +391,7 @@ export function registerBhojanosLeadRoutes(
     const result = await createBhojanosLead(db, options.fieldValue, body, {
       correlationId,
       log: options.log,
+      onLeadCreated: options.onLeadCreated,
     });
     return res.status(result.status).json(result.body);
   });
@@ -404,7 +437,7 @@ export function registerBhojanosLeadRoutes(
       db,
       options.fieldValue,
       mapped as unknown as Record<string, unknown>,
-      { correlationId, log: options.log },
+      { correlationId, log: options.log, onLeadCreated: options.onLeadCreated },
     );
     return res.status(result.status).json(result.body);
   });
@@ -434,6 +467,7 @@ export function registerBhojanosLeadRoutes(
     const result = await createBhojanosLead(db, options.fieldValue, websitePayload, {
       correlationId,
       log: options.log,
+      onLeadCreated: options.onLeadCreated,
     });
     return res.status(result.status).json(result.body);
   });

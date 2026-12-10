@@ -119,6 +119,8 @@ export const SuperAdminLeadsPanel: React.FC<SuperAdminLeadsPanelProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [sourceFilter, setSourceFilter] = useState<string>('ALL');
   const [tempFilter, setTempFilter] = useState<string>('ALL');
+  const [outboundFilter, setOutboundFilter] = useState<string>('ALL');
+  const [showTranscript, setShowTranscript] = useState(false);
   const [selectedLead, setSelectedLead] = useState<any | null>(null);
 
   const [editStatus, setEditStatus] = useState<SalesLeadStatus>('NEW');
@@ -139,6 +141,7 @@ export const SuperAdminLeadsPanel: React.FC<SuperAdminLeadsPanelProps> = ({
     setConfirmOutbound(false);
     setCallingOutbound(false);
     setOutboundError(null);
+    setShowTranscript(false);
   };
 
   const filteredLeads = useMemo(() => {
@@ -172,9 +175,23 @@ export const SuperAdminLeadsPanel: React.FC<SuperAdminLeadsPanelProps> = ({
       const tmp = String(lead.leadTemperature || '').toLowerCase();
       if (tempFilter !== 'ALL' && tmp !== tempFilter) return false;
 
+      if (outboundFilter !== 'ALL') {
+        const outSt = String(lead.outboundCallStatus || '').toUpperCase();
+        const qualSt = String(lead.qualificationStatus || '').toUpperCase();
+        if (outboundFilter === 'AWAITING_AI_CALL' && outSt !== 'PENDING' && outSt !== 'QUEUED') return false;
+        if (outboundFilter === 'CALLING' && outSt !== 'CALLING' && lead.callStatus !== 'INITIATED') return false;
+        if (outboundFilter === 'AI_QUALIFIED' && qualSt !== 'QUALIFIED' && outSt !== 'COMPLETED') return false;
+        if (outboundFilter === 'DEMO_REQUESTED' && lead.demoRequested !== true && st !== 'DEMO_SCHEDULED') return false;
+        if (outboundFilter === 'CALLBACK_REQUESTED' && outSt !== 'CALLBACK_REQUESTED') return false;
+        if (outboundFilter === 'NO_ANSWER' && outSt !== 'NO_ANSWER' && lead.callStatus !== 'NO_ANSWER') return false;
+        if (outboundFilter === 'FAILED' && outSt !== 'FAILED' && lead.callStatus !== 'FAILED') return false;
+        if (outboundFilter === 'HUMAN_FOLLOW_UP' && outSt !== 'HUMAN_HANDOFF' && lead.humanHandoffRequired !== true) return false;
+        if (outboundFilter === 'DO_NOT_CALL' && outSt !== 'DO_NOT_CALL' && lead.doNotCall !== true) return false;
+      }
+
       return true;
     });
-  }, [leads, search, statusFilter, sourceFilter, tempFilter]);
+  }, [leads, search, statusFilter, sourceFilter, tempFilter, outboundFilter]);
 
   const funnel = useMemo(() => {
     const base = leadFunnel ?? {
@@ -264,7 +281,7 @@ export const SuperAdminLeadsPanel: React.FC<SuperAdminLeadsPanelProps> = ({
             className="w-full pl-11 pr-4 py-3 rounded-xl bg-black/50 border border-white/10 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-orange-500/60"
           />
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           <select
             aria-label="Filter leads by status"
             value={statusFilter}
@@ -302,6 +319,24 @@ export const SuperAdminLeadsPanel: React.FC<SuperAdminLeadsPanelProps> = ({
             <option value="not_qualified">NOT_QUALIFIED</option>
             <option value="unassessed">UNASSESSED</option>
             <option value="cold">COLD</option>
+          </select>
+
+          <select
+            aria-label="Filter leads by AI outbound status"
+            value={outboundFilter}
+            onChange={(e) => setOutboundFilter(e.target.value)}
+            className="px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-xs text-gray-200"
+          >
+            <option value="ALL">All AI Outbound</option>
+            <option value="AWAITING_AI_CALL">Awaiting AI call</option>
+            <option value="CALLING">Calling</option>
+            <option value="AI_QUALIFIED">AI qualified</option>
+            <option value="DEMO_REQUESTED">Demo requested</option>
+            <option value="CALLBACK_REQUESTED">Callback requested</option>
+            <option value="NO_ANSWER">No answer</option>
+            <option value="FAILED">Failed</option>
+            <option value="HUMAN_FOLLOW_UP">Human follow-up</option>
+            <option value="DO_NOT_CALL">Do not call</option>
           </select>
         </div>
       </div>
@@ -509,6 +544,76 @@ export const SuperAdminLeadsPanel: React.FC<SuperAdminLeadsPanelProps> = ({
               {selectedLead.email && <div className="flex items-center gap-2"><Mail size={13} className="text-gray-400" /> <span>Email: {selectedLead.email}</span></div>}
             </div>
 
+            {/* AI Outbound Qualification & Status Summary */}
+            <div className="bg-black/40 border border-white/10 rounded-2xl p-4 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-white uppercase tracking-wider text-[10px]">
+                  AI Outbound Qualification & Status
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedLead.doNotCall === true && (
+                    <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 font-bold text-[10px] uppercase">
+                      DO NOT CALL
+                    </span>
+                  )}
+                  {selectedLead.humanHandoffRequired === true && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold text-[10px] uppercase">
+                      HUMAN FOLLOW-UP
+                    </span>
+                  )}
+                  {selectedLead.demoRequested === true && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold text-[10px] uppercase">
+                      DEMO REQUESTED
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-gray-300">
+                <div>AI Outbound Status: <strong className="text-white">{selectedLead.outboundCallStatus || 'NOT_QUEUED'}</strong></div>
+                <div>Auto-Call Consent: <strong className={selectedLead.automatedVoiceCallConsent === 'GRANTED' ? 'text-emerald-300' : 'text-amber-300'}>{selectedLead.automatedVoiceCallConsent || 'NOT_ASKED'}</strong></div>
+                <div>Attempt Count: <strong className="text-white">{selectedLead.outboundAttemptCount ?? (Array.isArray(selectedLead.callbackHistory) ? selectedLead.callbackHistory.length : 0)}</strong></div>
+                <div>Last Attempt: {selectedLead.lastOutboundAttemptAtMs ? formatTs(new Date(selectedLead.lastOutboundAttemptAtMs).toISOString()) : '—'}</div>
+                <div>Qualification Status: <strong className="text-white">{selectedLead.qualificationStatus || selectedLead.aiQualification?.qualificationStatus || '—'}</strong></div>
+                <div>Disposition / Interest: {selectedLead.callDisposition || selectedLead.aiQualification?.callDisposition || '—'} · {selectedLead.leadTemperature || '—'}</div>
+                <div>Demo Date: {selectedLead.preferredDemoDate || selectedLead.aiQualification?.preferredDemoDate || '—'}</div>
+                <div>Callback Time: {selectedLead.preferredContactTime || selectedLead.aiQualification?.preferredContactTime || '—'}</div>
+                <div>Decision Maker: {typeof selectedLead.aiQualification?.decisionMaker === 'boolean' ? (selectedLead.aiQualification.decisionMaker ? 'Yes' : 'No') : '—'} · Timeline: {selectedLead.aiQualification?.purchaseTimeline || '—'}</div>
+                <div>Budget Range: {selectedLead.aiQualification?.budgetRange || '—'} · Language: {selectedLead.aiQualification?.preferredLanguage || '—'}</div>
+              </div>
+              {selectedLead.aiQualification?.currentWorkflow && (
+                <div className="text-gray-300">Current Workflow: {selectedLead.aiQualification.currentWorkflow}</div>
+              )}
+              {Array.isArray(selectedLead.missingFields) && selectedLead.missingFields.length > 0 && (
+                <div className="text-amber-200">
+                  Missing Info: <span className="font-mono">{selectedLead.missingFields.join(', ')}</span>
+                </div>
+              )}
+              {selectedLead.callSummary && (
+                <div className="rounded-xl bg-white/5 p-2.5 text-gray-200">
+                  <div className="text-[10px] font-bold uppercase text-gray-400 mb-1">AI Call Summary</div>
+                  {selectedLead.callSummary}
+                </div>
+              )}
+              {selectedLead.interactionTranscript && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTranscript((v) => !v)}
+                    className="text-sky-400 font-bold underline text-[11px]"
+                  >
+                    {showTranscript ? 'Hide Transcript' : 'View Call Transcript'}
+                  </button>
+                  {showTranscript && (
+                    <pre className="mt-2 max-h-44 overflow-y-auto whitespace-pre-wrap rounded-xl bg-black/60 border border-white/10 p-2.5 text-[11px] text-gray-300">
+                      {typeof selectedLead.interactionTranscript === 'string'
+                        ? selectedLead.interactionTranscript
+                        : JSON.stringify(selectedLead.interactionTranscript, null, 2)}
+                    </pre>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* On-Demand Outbound Callback (Consent-Gated + Explicit Confirmation) */}
             {onTriggerOutboundCall && (
               <div className="bg-black/40 border border-white/10 rounded-2xl p-4 space-y-2.5">
@@ -518,7 +623,7 @@ export const SuperAdminLeadsPanel: React.FC<SuperAdminLeadsPanelProps> = ({
                       Sarvam Outbound Callback
                     </div>
                     <div className="text-[11px] text-gray-400">
-                      Requires GRANTED consent and valid mobile. Caller ID: +918064271788
+                      Requires automatedVoiceCallConsent=GRANTED, no Do-Not-Call, and valid mobile. Caller ID: +918064271788
                     </div>
                   </div>
                   {!confirmOutbound && (
@@ -526,9 +631,8 @@ export const SuperAdminLeadsPanel: React.FC<SuperAdminLeadsPanelProps> = ({
                       type="button"
                       disabled={
                         callingOutbound ||
-                        String(
-                          selectedLead.consent?.status || selectedLead.contactConsent || '',
-                        ).toUpperCase() !== 'GRANTED' ||
+                        selectedLead.doNotCall === true ||
+                        String(selectedLead.automatedVoiceCallConsent || '').toUpperCase() !== 'GRANTED' ||
                         !(selectedLead.mobileNumber || selectedLead.phone || selectedLead.contact?.phone)
                       }
                       onClick={() => {

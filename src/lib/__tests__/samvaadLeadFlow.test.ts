@@ -84,7 +84,13 @@ describe('Samvaad Website Lead Conversion Flow', () => {
     assert.equal(payload.mobileNumber, '+919876543210');
     assert.equal(payload.leadTemperature, 'HOT');
     assert.equal(payload.language, 'te');
+    assert.equal(payload.automatedVoiceCallConsent, 'DECLINED');
     assert.ok(payload.interestedFeatures.length > 0);
+
+    draft.automatedVoiceCallConsent = 'GRANTED';
+    const autoPayload = buildWebsiteLeadPayload(draft);
+    assert.equal(autoPayload.automatedVoiceCallConsent, 'GRANTED');
+    assert.equal(autoPayload.automatedVoiceCallConsentTextVersion, 'bhojanos_ai_call_v1');
   });
 
   it('ensures SamvaadSalesAssistant is mounted in MarketingApp without auto-activating mic or exposing API key', () => {
@@ -128,6 +134,10 @@ describe('Samvaad Website Lead Conversion Flow', () => {
     assert.match(leadsPanel, /CONVERTED/);
     assert.match(leadsPanel, /Confirm & Call Now/);
     assert.match(leadsPanel, /Outbound Attempt ID/);
+    assert.match(leadsPanel, /Awaiting AI call/);
+    assert.match(leadsPanel, /AI Outbound Qualification & Status/);
+    assert.match(leadsPanel, /DO NOT CALL/);
+    assert.match(widget, /samvaad-automated-voice-consent/);
   });
 
   it('strips x-api-key header on Sarvam runtime proxy fetch and maps languages cleanly', async () => {

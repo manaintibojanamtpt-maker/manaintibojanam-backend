@@ -80,7 +80,15 @@ import {
   loadOwnerRegistryData,
 } from "./backend-lib/marketplace/ownerRegistryService.js";
 import { registerBhojanosLeadRoutes } from "./backend-lib/marketplace/bhojanosLeadRoutes.js";
-import { registerSarvamVoiceAgentRoutes } from "./backend-lib/marketplace/sarvamVoiceAgentRoutes.js";
+import {
+  dispatchSarvamOutboundCall,
+  getSarvamVoiceAgentConfig,
+  registerSarvamVoiceAgentRoutes,
+} from "./backend-lib/marketplace/sarvamVoiceAgentRoutes.js";
+import {
+  enqueueOutboundCallJobIfEligible,
+  processDueOutboundCallJobs,
+} from "./backend-lib/marketplace/outboundCallQueueService.js";
 import {
   createQuotaBackoffTracker,
   isFirestoreQuotaError,
@@ -3593,9 +3601,38 @@ registerMarketplaceRoutes(app, db, {
   },
 });
 registerMarketplaceReferralRoutes(app, db, FieldValue, verifyFirebaseToken);
+const runAutomatedOutboundCallWorker = async () => {
+  const cfg = getSarvamVoiceAgentConfig();
+  return processDueOutboundCallJobs(db, FieldValue, {
+    dispatchCall: async ({ job }) =>
+      dispatchSarvamOutboundCall({
+        config: cfg,
+        userPhoneNumber: job.customerPhone,
+        leadId: job.leadId,
+      }),
+    log: (level, message, meta) => {
+      if (level === "info") logger.info({ message, ...meta });
+      else if (level === "warn") logger.warn({ message, ...meta });
+      else logger.error({ message, ...meta });
+    },
+  });
+};
+
 registerBhojanosLeadRoutes(app, db, {
   fieldValue: FieldValue,
   requireSuperadmin,
+  onLeadCreated: async (leadDoc) => {
+    const enqueued = await enqueueOutboundCallJobIfEligible(db, FieldValue, leadDoc, {
+      log: (level, message, meta) => {
+        if (level === "info") logger.info({ message, ...meta });
+        else if (level === "warn") logger.warn({ message, ...meta });
+        else logger.error({ message, ...meta });
+      },
+    });
+    if (enqueued.enqueued && enqueued.status === "QUEUED") {
+      await runAutomatedOutboundCallWorker();
+    }
+  },
   log: (level, message, meta) => {
     if (level === "info") logger.info({ message, ...meta });
     else if (level === "warn") logger.warn({ message, ...meta });
@@ -5718,14 +5755,16 @@ const startOutboxWorker = () => {
     if (isFirestoreBackedOff()) return;
     try {
       if (freeTier) {
-        // Spark-safe: email outbox only, no settings read, no prep-alerts scan
+        // Spark-safe: email outbox + due outbound AI call jobs
         await processOutboxBatch();
+        await runAutomatedOutboundCallWorker();
         return;
       }
       const settings = await getSettings();
       if (settings.workflow?.autoRetryWorker !== false) {
         await processOutboxBatch();
         await processPrepAlertsBatch();
+        await runAutomatedOutboundCallWorker();
       }
     } catch (err: any) {
       if (isFirestoreQuotaError(err)) {

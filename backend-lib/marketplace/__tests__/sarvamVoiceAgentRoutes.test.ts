@@ -386,6 +386,15 @@ describe('Sarvam Voice Agents Integration (Proxy, Inbound, Outbound, Signed Webh
         mobileNumber: '+919848012345',
         status: 'NEW',
         contactConsent: 'GRANTED',
+        automatedVoiceCallConsent: 'GRANTED',
+        consent: { status: 'GRANTED' },
+      });
+      store.set('salesPipeline/lead_generic_only', {
+        leadId: 'lead_generic_only',
+        mobileNumber: '+919848012347',
+        status: 'NEW',
+        contactConsent: 'GRANTED',
+        automatedVoiceCallConsent: 'NOT_ASKED',
         consent: { status: 'GRANTED' },
       });
       store.set('salesPipeline/lead_declined', {
@@ -412,6 +421,12 @@ describe('Sarvam Voice Agents Integration (Proxy, Inbound, Outbound, Signed Webh
         headers: { Authorization: 'Bearer super-token' },
       });
       assert.equal(noConsent.status, 400);
+
+      const genericOnly = await fetch(`${baseUrl}/api/platform/leads/lead_generic_only/outbound-call`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer super-token' },
+      });
+      assert.equal(genericOnly.status, 400);
 
       // Even if body attempts to spoof phone number, backend uses Firestore number
       const ok = await fetch(`${baseUrl}/api/platform/leads/lead_consented/outbound-call`, {
@@ -599,6 +614,7 @@ describe('Sarvam Voice Agents Integration (Proxy, Inbound, Outbound, Signed Webh
         mobileNumber: '+919848012399',
         status: 'NEW',
         contactConsent: 'GRANTED',
+        automatedVoiceCallConsent: 'GRANTED',
         consent: { status: 'GRANTED' },
       });
 

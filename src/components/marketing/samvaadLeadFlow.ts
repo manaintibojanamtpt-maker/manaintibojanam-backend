@@ -14,6 +14,10 @@ export type SamvaadStep =
   | 'submitted'
   | 'declined_end';
 
+export const AUTOMATED_VOICE_CALL_CONSENT_VERSION = 'bhojanos_ai_call_v1';
+export const AUTOMATED_VOICE_CALL_PURPOSE =
+  'Automated BhojanOS AI sales qualification & demo follow-up call';
+
 export interface SamvaadDraft {
   interactionId: string;
   language: SamvaadLanguage;
@@ -28,6 +32,7 @@ export interface SamvaadDraft {
   businessName: string;
   mobileNumber: string;
   contactConsent: 'GRANTED' | 'DECLINED' | 'NOT_ASKED';
+  automatedVoiceCallConsent: 'GRANTED' | 'DECLINED' | 'NOT_ASKED';
   contactPreference: 'WHATSAPP' | 'PHONE' | 'NOT_SPECIFIED';
   preferredContactTime: string;
 }
@@ -200,6 +205,7 @@ export function createInitialSamvaadDraft(language: SamvaadLanguage = 'en'): Sam
     businessName: '',
     mobileNumber: '',
     contactConsent: 'NOT_ASKED',
+    automatedVoiceCallConsent: 'NOT_ASKED',
     contactPreference: 'NOT_SPECIFIED',
     preferredContactTime: 'Anytime',
   };
@@ -408,6 +414,12 @@ export function buildWebsiteLeadPayload(draft: SamvaadDraft) {
     mobileNumber: normalizedMobile,
     contactPreference: draft.contactPreference,
     contactConsent: 'GRANTED' as const,
+    automatedVoiceCallConsent:
+      draft.automatedVoiceCallConsent === 'GRANTED' ? ('GRANTED' as const) : ('DECLINED' as const),
+    automatedVoiceCallConsentSource:
+      draft.channel === 'web_voice' ? 'website_voice_recovery_form' : 'website_samvaad_chat',
+    automatedVoiceCallConsentTextVersion: AUTOMATED_VOICE_CALL_CONSENT_VERSION,
+    automatedVoiceCallPurpose: AUTOMATED_VOICE_CALL_PURPOSE,
     preferredContactTime: draft.preferredContactTime || 'Anytime',
     leadTemperature: temperature as 'HOT' | 'WARM' | 'NURTURE' | 'NOT_QUALIFIED' | 'UNASSESSED',
     leadSummary: `${draft.businessType || 'Restaurant'} (${draft.outletCount} outlet${draft.outletCount > 1 ? 's' : ''}) in ${draft.city || 'India'} — pain point: ${draft.primaryPainPoint || 'operations'}`,

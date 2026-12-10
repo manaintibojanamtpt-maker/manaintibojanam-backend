@@ -925,6 +925,25 @@ export function SamvaadSalesAssistant() {
                     I explicitly consent to BhojanOS contacting me via phone or WhatsApp for a product demo.
                   </span>
                 </label>
+                <label className="flex items-start gap-2 text-[11px] text-zinc-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="samvaad-automated-voice-consent"
+                    checked={draft.automatedVoiceCallConsent === 'GRANTED'}
+                    onChange={(e) =>
+                      updateDraft((d) => ({
+                        ...d,
+                        automatedVoiceCallConsent: e.target.checked ? 'GRANTED' : 'NOT_ASKED',
+                        channel: 'web_voice',
+                      }))
+                    }
+                    disabled={submitting}
+                    className="mt-0.5 rounded border-white/20 bg-black/60 text-amber-500 focus:ring-amber-500"
+                  />
+                  <span>
+                    I also explicitly consent to receive an automated AI-assisted BhojanOS qualification & demo follow-up call on this number.
+                  </span>
+                </label>
                 <button
                   type="submit"
                   disabled={submitting}
