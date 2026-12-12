@@ -98,7 +98,10 @@ export class SarvamStreamingSttSession extends EventEmitter implements IStreamin
 
           // Support Sarvam realtime payload structures
           const transcript = data.transcript ?? data.text ?? data.data?.transcript ?? '';
-          const isFinal = Boolean(data.is_final ?? data.type === 'final' ?? data.event === 'transcript.final');
+          const isFinal =
+            data.is_final === true ||
+            data.type === 'final' ||
+            data.event === 'transcript.final';
           const language = data.language_code ?? data.language;
           const confidence = typeof data.confidence === 'number' ? data.confidence : undefined;
 

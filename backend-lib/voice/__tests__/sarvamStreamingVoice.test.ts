@@ -109,6 +109,21 @@ describe('Phase 4B: Sarvam Realtime Streaming STT & TTS', () => {
       assert.equal(finals[0].transcript, 'Anna rendu chicken biryani parcel cheyyandi');
       assert.equal(finals[0].isFinal, true);
 
+      // Simulate live Sarvam event: 'transcript.final' with 'text' and no 'is_final'
+      wsInstance.onmessage?.({
+        data: JSON.stringify({
+          event: 'transcript.final',
+          utterance_idx: 1,
+          text: "What are today's sales?",
+          language: 'en-IN',
+        }),
+      });
+
+      assert.equal(finals.length, 2);
+      assert.equal(finals[1].transcript, "What are today's sales?");
+      assert.equal(finals[1].isFinal, true);
+      assert.equal(finals[1].language, 'en-IN');
+
       session.close();
       assert.equal((session as any).isConnected, false);
     });
