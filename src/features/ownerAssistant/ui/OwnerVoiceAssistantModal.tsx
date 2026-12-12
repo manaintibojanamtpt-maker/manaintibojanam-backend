@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Mic,
   MicOff,
@@ -40,7 +40,18 @@ interface OwnerVoiceAssistantModalProps {
 const QUICK_QUERIES = [
   'ఈరోజు సేల్స్ ఎంత?',
   'కిచెన్ లో పెండింగ్ ఆర్డర్లు ఎన్ని?',
+  'Check inventory low stock',
+  'Open POS billing',
+  'Create marketing coupon',
   'Mark Biryani out of stock',
+] as const;
+
+const OWNER_VOICE_LANGUAGES = [
+  { code: 'auto', label: 'Auto' },
+  { code: 'te-IN', label: 'తెలుగు' },
+  { code: 'hi-IN', label: 'हिन्दी' },
+  { code: 'mr-IN', label: 'मराठी' },
+  { code: 'en-IN', label: 'English' },
 ] as const;
 
 export const OwnerVoiceAssistantModal: React.FC<OwnerVoiceAssistantModalProps> = ({
@@ -50,7 +61,9 @@ export const OwnerVoiceAssistantModal: React.FC<OwnerVoiceAssistantModalProps> =
   const { currentUser } = useAuth();
   const tenantId = useOwnerTenantId();
   const navigate = useNavigate();
+  const location = useLocation();
 
+  const [selectedLang, setSelectedLang] = useState<string>('auto');
   const [client, setClient] = useState<OwnerVoiceClient | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [isPlayingTts, setIsPlayingTts] = useState(false);
@@ -97,12 +110,13 @@ export const OwnerVoiceAssistantModal: React.FC<OwnerVoiceAssistantModalProps> =
         baseUrl: EnvironmentConfig.getApiUrl(),
         tenantId,
         getToken: async () => (currentUser ? currentUser.getIdToken() : null),
-        language: 'te-IN',
+        language: selectedLang,
       },
       {
         onReady: () => {
           setStatus('connected');
           setActiveError(null);
+          voiceClient.sendContext({ currentRoute: location.pathname });
         },
         onStateChange: (clientState: OwnerVoiceClientState) => {
           if (clientState === 'speaking') {
@@ -159,6 +173,7 @@ export const OwnerVoiceAssistantModal: React.FC<OwnerVoiceAssistantModalProps> =
         onTtsCancelled: () => setIsPlayingTts(false),
         onError: (err: OwnerVoiceError) => {
           setActiveError(err);
+          setPartialTranscript('');
           setIsRecording(false);
           setIsPlayingTts(false);
 
@@ -189,7 +204,13 @@ export const OwnerVoiceAssistantModal: React.FC<OwnerVoiceAssistantModalProps> =
       setIsPlayingTts(false);
       setStatus('idle');
     };
-  }, [isOpen, tenantId, currentUser]);
+  }, [isOpen, tenantId, currentUser, selectedLang]);
+
+  useEffect(() => {
+    if (client) {
+      client.sendContext({ currentRoute: location.pathname });
+    }
+  }, [client, location.pathname]);
 
   useEffect(() => {
     const cleanup = initClient();
@@ -205,7 +226,7 @@ export const OwnerVoiceAssistantModal: React.FC<OwnerVoiceAssistantModalProps> =
     if (isRecording) {
       client.stopMicrophoneCapture();
       setIsRecording(false);
-      setStatus('connected');
+      setStatus(partialTranscript.trim() ? 'processing' : 'connected');
     } else {
       const ok = await client.startMicrophoneCapture();
       if (ok) {
@@ -257,7 +278,10 @@ export const OwnerVoiceAssistantModal: React.FC<OwnerVoiceAssistantModalProps> =
   };
 
   const handleActionClick = (action: { type: string; payload: Record<string, any> }) => {
-    if (action.type === 'navigate_pos_orders') {
+    if (action.type === 'navigate_owner_route' && typeof action.payload?.path === 'string') {
+      onClose();
+      navigate(action.payload.path);
+    } else if (action.type === 'navigate_pos_orders') {
       onClose();
       navigate('/owner/orders');
     } else if (action.type === 'navigate_analytics') {
@@ -265,7 +289,7 @@ export const OwnerVoiceAssistantModal: React.FC<OwnerVoiceAssistantModalProps> =
       navigate('/owner/dashboard');
     } else if (action.type === 'navigate_pos_eod') {
       onClose();
-      navigate('/owner/operations');
+      navigate('/owner/dashboard');
     } else if (action.type === 'menu_stock_proposal') {
       if (action.payload.navigationPath) {
         onClose();
@@ -354,6 +378,24 @@ export const OwnerVoiceAssistantModal: React.FC<OwnerVoiceAssistantModalProps> =
           </button>
         </div>
 
+        {/* Language Selector */}
+        <div className="flex items-center gap-1.5 border-b border-slate-800/80 bg-slate-950/60 px-4 sm:px-6 py-2 overflow-x-auto">
+          {OWNER_VOICE_LANGUAGES.map((l) => (
+            <button
+              key={l.code}
+              type="button"
+              onClick={() => setSelectedLang(l.code)}
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition whitespace-nowrap ${
+                selectedLang === l.code
+                  ? 'bg-amber-500 text-slate-950 font-semibold'
+                  : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              {l.label}
+            </button>
+          ))}
+        </div>
+
         {/* Conversation Body */}
         <div ref={scrollRef} className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6 overscroll-contain">
           {messages.map((msg) => (
@@ -419,6 +461,7 @@ export const OwnerVoiceAssistantModal: React.FC<OwnerVoiceAssistantModalProps> =
                         >
                           <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
                           <span>
+                            {action.type === 'navigate_owner_route' && (action.payload?.label || 'Open Feature')}
                             {action.type === 'navigate_pos_orders' && 'View Pending Orders'}
                             {action.type === 'navigate_analytics' && 'Open Daily Analytics'}
                             {action.type === 'navigate_pos_eod' && 'Open EOD Reconciliation'}

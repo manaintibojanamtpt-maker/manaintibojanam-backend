@@ -368,7 +368,8 @@ export class OwnerVoiceClient {
       processor.onaudioprocess = (e) => {
         if (!this.isRecording || !this.socket?.connected) return;
         const inputData = e.inputBuffer.getChannelData(0);
-        const pcm16 = this.floatTo16BitPCM(inputData);
+        const resampled = this.resampleTo16k(inputData, this.audioContext?.sampleRate || 16000);
+        const pcm16 = this.floatTo16BitPCM(resampled);
         // Correct backend event: 'audio:chunk' matching voiceGatewayWs.ts:318
         this.socket.emit('audio:chunk', pcm16);
       };
@@ -450,6 +451,30 @@ export class OwnerVoiceClient {
       retryable: true,
       rawError: err,
     });
+  }
+
+  private resampleTo16k(input: Float32Array, sourceRate: number): Float32Array {
+    const targetRate = 16000;
+    if (!sourceRate || sourceRate <= targetRate || Math.abs(sourceRate - targetRate) < 100) {
+      return input;
+    }
+    const ratio = sourceRate / targetRate;
+    const outputLength = Math.max(1, Math.floor(input.length / ratio));
+    const output = new Float32Array(outputLength);
+    for (let i = 0; i < outputLength; i++) {
+      const srcIdx = i * ratio;
+      const idx0 = Math.floor(srcIdx);
+      const idx1 = Math.min(idx0 + 1, input.length - 1);
+      const frac = srcIdx - idx0;
+      output[i] = input[idx0] * (1 - frac) + input[idx1] * frac;
+    }
+    return output;
+  }
+
+  public sendContext(contextUpdate: Record<string, unknown>): void {
+    if (this.socket?.connected) {
+      this.socket.emit('voice:context', contextUpdate);
+    }
   }
 
   private floatTo16BitPCM(input: Float32Array): ArrayBuffer {

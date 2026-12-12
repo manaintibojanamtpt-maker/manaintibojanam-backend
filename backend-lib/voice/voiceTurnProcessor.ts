@@ -293,7 +293,8 @@ export async function processVoiceAssistantTurn(
       lower.includes('collection') ||
       lower.includes('ammu') ||
       lower.includes('kamayi') ||
-      lower.includes('batao sales')
+      lower.includes('batao sales') ||
+      /సేల్స్|అమ్మకాలు|వసూళ్లు|आम्दनी|बिक्री|कमाई|विक्री/.test(transcript)
     ) {
       let salesSummary = {
         totalRevenue: 0,
@@ -329,7 +330,13 @@ export async function processVoiceAssistantTurn(
     }
 
     // 2. Pending Orders Count in Kitchen
-    if (lower.includes('pending') || lower.includes('kitchen') || lower.includes('kot') || lower.includes('orders count')) {
+    if (
+      lower.includes('pending') ||
+      lower.includes('kitchen') ||
+      lower.includes('kot') ||
+      lower.includes('orders') ||
+      /పెండింగ్|కిచెన్|ఆర్డర్|किचन|ऑर्डर|पेंडिंग/.test(transcript)
+    ) {
       let pendingCount = 0;
       if (deps.db) {
         try {
@@ -409,7 +416,13 @@ export async function processVoiceAssistantTurn(
     }
 
     // 4. End of Day (EOD) Reconciliation Report
-    if (lower.includes('eod') || lower.includes('closing') || lower.includes('day close') || lower.includes('reconcile')) {
+    if (
+      lower.includes('eod') ||
+      lower.includes('closing') ||
+      lower.includes('day close') ||
+      lower.includes('reconcile') ||
+      /ఈఓడీ|ईओडी/.test(transcript)
+    ) {
       let salesSummary = {
         totalRevenue: 0,
         paidOrderCount: 0,
@@ -442,13 +455,245 @@ export async function processVoiceAssistantTurn(
       };
     }
 
-    // Fallback owner reply
+    // 5. Inventory, Ingredients & Recipes
+    if (
+      lower.includes('inventory') ||
+      lower.includes('recipe') ||
+      lower.includes('ingredient') ||
+      lower.includes('raw material') ||
+      lower.includes('low stock') ||
+      /ఇన్వెంటరీ|రెసిపీ|సరుకులు|इन्वेंटरी|रेसिपी|कच्चा माल/.test(transcript)
+    ) {
+      let lowStockCount = 0;
+      let totalIngredients = 0;
+      if (deps.db) {
+        try {
+          const snap = await deps.db.collection('ingredients').where('tenantId', '==', tenantId).get();
+          totalIngredients = snap.size;
+          snap.forEach((docSnap) => {
+            const d = docSnap.data() as Record<string, any>;
+            const stock = Number(d.currentStock ?? d.quantity ?? 0);
+            const reorder = Number(d.reorderPoint ?? d.minStock ?? 0);
+            if (reorder > 0 && stock <= reorder) lowStockCount += 1;
+          });
+        } catch {}
+      }
+      const reply =
+        lang === 'te-IN'
+          ? `మీ ఇన్వెంటరీలో మొత్తం ${totalIngredients} పదార్థాలు ఉన్నాయి.${lowStockCount > 0 ? ` ${lowStockCount} ఐటమ్స్ రీఆర్డర్ స్థాయి కంటే తక్కువగా ఉన్నాయి.` : ' ప్రస్తుతానికి తక్కువ స్టాక్ హెచ్చరికలు లేవు.'}`
+          : lang === 'hi-IN'
+            ? `आपकी इन्वेंटरी में कुल ${totalIngredients} सामग्री हैं।${lowStockCount > 0 ? ` ${lowStockCount} आइटम रीऑर्डर स्तर से कम हैं।` : ' अभी कोई लो-स्टॉक अलर्ट नहीं है।'}`
+            : `You have ${totalIngredients} tracked ingredients in inventory.${lowStockCount > 0 ? ` ${lowStockCount} item(s) are at or below reorder threshold.` : ' No low-stock alerts right now.'}`;
+      return {
+        reply,
+        language: lang,
+        intent: 'owner_inventory_recipes',
+        proposedActions: [{ type: 'navigate_owner_route', payload: { path: '/owner/recipes', label: 'Open Inventory & Recipes', tenantId } }],
+        correlationId,
+        latencyMs: Date.now() - startedAt,
+        authorized: true,
+      };
+    }
+
+    // 6. Comprehensive Feature & Navigation Assistant (all BhojanOS Owner Portal modules)
+    const featureRoutes: Array<{
+      keywords: string[];
+      regex?: RegExp;
+      intent: string;
+      path: string;
+      label: string;
+      replies: { en: string; te: string; hi: string };
+    }> = [
+      {
+        keywords: ['pos', 'billing', 'bill', 'counter', 'walk-in', 'dine-in'],
+        regex: /బిల్లింగ్|पीओएस|बिलिंग/,
+        intent: 'owner_pos',
+        path: '/owner/pos',
+        label: 'Open POS Terminal',
+        replies: {
+          en: 'Opening Point of Sale (POS) for walk-in billing, dine-in tables, and instant KOT printing.',
+          te: 'వాక్-ఇన్ బిల్లింగ్ మరియు KOT ప్రింటింగ్ కోసం POS టెర్మినల్ తెరవడానికి క్రింది బటన్ నొక్కండి.',
+          hi: 'वॉक-इन बिलिंग और KOT प्रिंटिंग के लिए POS टर्मिनल खोलने हेतु नीचे टैप करें।',
+        },
+      },
+      {
+        keywords: ['menu', 'dish', 'category', 'price'],
+        regex: /మెనూ|मेनू/,
+        intent: 'owner_menu',
+        path: '/owner/menu',
+        label: 'Open Menu Manager',
+        replies: {
+          en: 'You can add dishes, edit prices, manage categories, and toggle item availability in Menu Manager.',
+          te: 'మీరు మెనూ మేనేజర్‌లో వంటకాలు, ధరలు మరియు అందుబాటును నిర్వహించవచ్చు.',
+          hi: 'आप मेनू मैनेजर में डिश, कीमतें और उपलब्धता अपडेट कर सकते हैं।',
+        },
+      },
+      {
+        keywords: ['storefront', 'timings', 'hours', 'branding', 'qr', 'store link', 'settings'],
+        regex: /స్టోర్|సమయం|स्टोर|टाइमिंग|सेटिंग/,
+        intent: 'owner_storefront',
+        path: '/owner/settings',
+        label: 'Open Storefront & Settings',
+        replies: {
+          en: 'Manage your storefront hours, branding, QR ordering link, and store settings from Storefront Settings.',
+          te: 'మీ స్టోర్‌ఫ్రంట్ సమయాలు, బ్రాండింగ్ మరియు QR లింక్‌ను స్టోర్‌ఫ్రంట్ సెట్టింగ్స్‌లో నిర్వహించండి.',
+          hi: 'स्टोरफ्रंट सेटिंग्स में अपने स्टोर का समय, ब्रांडिंग और QR लिंक मैनेज करें।',
+        },
+      },
+      {
+        keywords: ['delivery', 'rider', 'dispatch', 'zone'],
+        regex: /డెలివరీ|डिलीवरी/,
+        intent: 'owner_delivery',
+        path: '/owner/delivery',
+        label: 'Open Delivery Hub',
+        replies: {
+          en: 'Track rider dispatches, delivery zones, and courier integrations in the Delivery Hub.',
+          te: 'రైడర్ డిస్పాచ్ మరియు డెలివరీ జోన్లను డెలివరీ హబ్‌లో చూడండి.',
+          hi: 'डिलीवरी हब में राइडर डिस्पैच और डिलीवरी ज़ोन देखें।',
+        },
+      },
+      {
+        keywords: ['kyc', 'fssai', 'gst', 'compliance', 'bank', 'verification'],
+        regex: /కేవైసీ|केवाईसी/,
+        intent: 'owner_kyc',
+        path: '/owner/kyc',
+        label: 'Open KYC & Compliance',
+        replies: {
+          en: 'Upload or check your FSSAI, GST, and bank verification status in Compliance & KYC.',
+          te: 'మీ FSSAI, GST మరియు బ్యాంక్ KYC స్థితిని కంప్లైయన్స్ విభాగంలో తనిఖీ చేయండి.',
+          hi: 'कम्प्लायंस और KYC में अपना FSSAI, GST और बैंक वेरिफिकेशन स्टेटस देखें।',
+        },
+      },
+      {
+        keywords: ['customer', 'crm', 'loyalty', 'repeat'],
+        regex: /కస్టమర్|ग्राहक/,
+        intent: 'owner_customers',
+        path: '/owner/customers',
+        label: 'Open Customer Insights',
+        replies: {
+          en: 'View repeat customers, order frequency, and VIP diners in Customer Insights.',
+          te: 'మీ రెగ్యులర్ కస్టమర్లు మరియు ఆర్డర్ చరిత్రను కస్టమర్ ఇన్‌సైట్స్‌లో చూడండి.',
+          hi: 'कस्टमर इनसाइट्स में अपने नियमित ग्राहकों और ऑर्डर हिस्ट्री को देखें।',
+        },
+      },
+      {
+        keywords: ['marketing', 'growth', 'coupon', 'discount', 'offer', 'promo', 'campaign'],
+        regex: /కూపన్|ఆఫర్|कूपन|ऑफर|मार्केटिंग/,
+        intent: 'owner_marketing',
+        path: '/owner/marketing',
+        label: 'Open Growth & Coupons',
+        replies: {
+          en: 'Create discount coupons, festive offers, and WhatsApp retention campaigns in Growth & Marketing.',
+          te: 'గ్రోత్ & మార్కెటింగ్‌లో కూపన్లు మరియు ఆఫర్లను సృష్టించండి.',
+          hi: 'ग्रोथ और मार्केटिंग में डिस्काउंट कूपन और ऑफ़र बनाएं।',
+        },
+      },
+      {
+        keywords: ['branch', 'branches', 'outlet', 'outlets'],
+        regex: /బ్రాంచ్|ब्रांच/,
+        intent: 'owner_branches',
+        path: '/owner/branches',
+        label: 'Open Branches',
+        replies: {
+          en: 'Manage multiple restaurant branches and outlet settings in Branch Management.',
+          te: 'బ్రాంచ్ మేనేజ్‌మెంట్‌లో మీ ఇతర అవుట్‌లెట్లను నిర్వహించండి.',
+          hi: 'ब्रांच मैनेजमेंट में अपने अन्य आउटलेट्स को मैनेज करें।',
+        },
+      },
+      {
+        keywords: ['payment', 'payments', 'subscription', 'plan', 'payout', 'settlement', 'razorpay'],
+        regex: /పేమెంట్|సబ్‌స్క్రిప్షన్|पेमेंट|सब्सक्रिप्शन/,
+        intent: 'owner_payments',
+        path: '/owner/subscription',
+        label: 'Open Payments & Plan',
+        replies: {
+          en: 'Review your BhojanOS subscription plan, payment settlements, and billing in Payments & Subscription.',
+          te: 'మీ BhojanOS ప్లాన్ మరియు పేమెంట్ వివరాలను పేమెంట్స్ & సబ్‌స్క్రిప్షన్‌లో చూడండి.',
+          hi: 'पेमेंट्स और सब्सक्रिप्शन में अपना BhojanOS प्लान और सेटलमेंट देखें।',
+        },
+      },
+      {
+        keywords: ['notification', 'notifications', 'alert', 'alerts'],
+        regex: /నోటిఫికేషన్|अलर्ट/,
+        intent: 'owner_notifications',
+        path: '/owner/notifications',
+        label: 'Open Notifications',
+        replies: {
+          en: 'Check recent order alerts and system notifications in Notifications.',
+          te: 'తాజా ఆర్డర్ అలర్ట్‌లను నోటిఫికేషన్లలో చూడండి.',
+          hi: 'नोटिफिकेशन्स में ताज़ा ऑर्डर अलर्ट देखें।',
+        },
+      },
+      {
+        keywords: ['refer', 'referral', 'referrals', 'earn'],
+        regex: /రిఫర్|रेफर/,
+        intent: 'owner_referrals',
+        path: '/owner/referrals',
+        label: 'Open Refer & Earn',
+        replies: {
+          en: 'Share your BhojanOS referral link and track rewards in Refer & Earn.',
+          te: 'మీ రిఫరల్ లింక్ మరియు రివార్డులను రిఫర్ & ఎర్న్ విభాగంలో చూడండి.',
+          hi: 'रेफर एंड अर्न में अपना रेफरल लिंक शेयर करें और रिवॉर्ड देखें।',
+        },
+      },
+      {
+        keywords: ['setup', 'onboard', 'onboarding', 'checklist'],
+        regex: /సెటప్|सेटअप/,
+        intent: 'owner_setup',
+        path: '/owner/setup',
+        label: 'Open Store Setup',
+        replies: {
+          en: 'Complete any remaining onboarding steps in Store Setup.',
+          te: 'స్టోర్ సెటప్‌లో మిగిలిన ఆన్‌బోర్డింగ్ దశలను పూర్తి చేయండి.',
+          hi: 'स्टोर सेटअप में बाकी ऑनबोर्डिंग स्टेप्स पूरे करें।',
+        },
+      },
+      {
+        keywords: ['help', 'support', 'feedback', 'issue'],
+        regex: /సహాయం|मदद/,
+        intent: 'owner_help',
+        path: '/owner/feedback',
+        label: 'Open Help & Feedback',
+        replies: {
+          en: 'Reach support or submit feedback directly from Help & Feedback.',
+          te: 'సహాయం లేదా ఫీడ్‌బ్యాక్ కోసం హెల్ప్ & ఫీడ్‌బ్యాక్ తెరవండి.',
+          hi: 'सहायता या फ़ीडबैक के लिए हेल्प एंड फ़ीडबैक खोलें।',
+        },
+      },
+    ];
+
+    for (const feat of featureRoutes) {
+      const matched =
+        feat.keywords.some((kw) => lower.includes(kw)) ||
+        (feat.regex ? feat.regex.test(transcript) : false);
+      if (matched) {
+        const reply =
+          lang === 'te-IN' ? feat.replies.te : lang === 'hi-IN' ? feat.replies.hi : feat.replies.en;
+        return {
+          reply,
+          language: lang,
+          intent: feat.intent,
+          proposedActions: [
+            { type: 'navigate_owner_route', payload: { path: feat.path, label: feat.label, tenantId } },
+          ],
+          correlationId,
+          latencyMs: Date.now() - startedAt,
+          authorized: true,
+        };
+      }
+    }
+
+    // Fallback owner reply (aware of currentRoute)
+    const currentRoute = typeof (params.context as any)?.currentRoute === 'string'
+      ? String((params.context as any).currentRoute)
+      : '';
+    const routeHint = currentRoute ? ` (Current page: ${currentRoute})` : '';
     const genericOwnerReply =
       lang === 'te-IN'
-        ? 'మీరు నేటి అమ్మకాలు, కిచెన్ పెండింగ్ ఆర్డర్లు, మెనూ స్టాక్ మార్పులు లేదా ఈఓడీ వివరాలను అడగవచ్చు.'
+        ? `మీరు నేటి అమ్మకాలు, కిచెన్ ఆర్డర్లు, POS బిల్లింగ్, మెనూ స్టాక్, ఇన్వెంటరీ, డెలివరీ, కస్టమర్లు, మార్కెటింగ్ కూపన్లు, KYC లేదా ఈఓడీ వివరాలను అడగవచ్చు.${routeHint}`
         : lang === 'hi-IN'
-          ? 'आप आज की कुल बिक्री, पेंडिंग ऑर्डर्स, मेनू स्टॉक या ईओडी रिपोर्ट के बारे में पूछ सकते हैं।'
-          : 'You can ask for today sales, kitchen pending orders, toggle menu stock, or review EOD reconciliation.';
+          ? `आप आज की बिक्री, किचन ऑर्डर, POS बिलिंग, मेनू स्टॉक, इन्वेंटरी, डिलीवरी, कस्टमर, कूपन, KYC या ईओडी के बारे में पूछ सकते हैं।${routeHint}`
+          : `You can ask about today's sales, kitchen orders, POS billing, menu stock, inventory & recipes, delivery, customers, marketing coupons, KYC compliance, payments, or EOD reconciliation.${routeHint}`;
 
     return {
       reply: genericOwnerReply,

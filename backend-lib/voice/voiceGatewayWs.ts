@@ -69,6 +69,16 @@ export function setupVoiceGatewayWebSocket(
     let activeTtsAbortController: AbortController | null = null;
     let activeTurnAbortController: AbortController | null = null;
     let isProcessingTurn = false;
+    let lastPartialTranscript = '';
+    let lastPartialLanguage = language;
+    let partialFlushTimer: NodeJS.Timeout | null = null;
+
+    const clearPartialFlushTimer = () => {
+      if (partialFlushTimer) {
+        clearTimeout(partialFlushTimer);
+        partialFlushTimer = null;
+      }
+    };
 
     const sttProvider =
       deps.sttProvider ||
@@ -112,6 +122,10 @@ export function setupVoiceGatewayWebSocket(
 
         sttSession.on('partial', (chunk) => {
           // Send live captions to UI — DO NOT execute business logic on partials
+          if (chunk.transcript?.trim()) {
+            lastPartialTranscript = chunk.transcript.trim();
+            lastPartialLanguage = chunk.language || language;
+          }
           socket.emit('voice:transcript:partial', {
             transcript: chunk.transcript,
             isFinal: false,
@@ -121,6 +135,8 @@ export function setupVoiceGatewayWebSocket(
         });
 
         sttSession.on('final', async (chunk) => {
+          clearPartialFlushTimer();
+          lastPartialTranscript = '';
           socket.emit('voice:transcript:final', {
             transcript: chunk.transcript,
             isFinal: true,
@@ -340,6 +356,22 @@ export function setupVoiceGatewayWebSocket(
       if (sttSession) {
         sttSession.endAudio();
       }
+      clearPartialFlushTimer();
+      if (lastPartialTranscript.trim()) {
+        partialFlushTimer = setTimeout(() => {
+          const fallbackTranscript = lastPartialTranscript.trim();
+          const fallbackLang = lastPartialLanguage || language;
+          lastPartialTranscript = '';
+          if (fallbackTranscript) {
+            socket.emit('voice:transcript:final', {
+              transcript: fallbackTranscript,
+              isFinal: true,
+              language: fallbackLang,
+            });
+            void handleFinalTranscript(fallbackTranscript, fallbackLang);
+          }
+        }, 700);
+      }
     });
 
     // Direct conversational text turn over WebSocket
@@ -367,6 +399,7 @@ export function setupVoiceGatewayWebSocket(
 
     // Clean disconnect
     socket.on('disconnect', () => {
+      clearPartialFlushTimer();
       cancelActiveTurn();
       if (sttSession) {
         sttSession.close();

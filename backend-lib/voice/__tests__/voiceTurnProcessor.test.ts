@@ -347,6 +347,55 @@ describe('VoiceTurnProcessor Unit & Multi-Turn Tests', () => {
       assert.ok(outcome.reply.includes('inventory screen'));
       assert.ok(outcome.reply.includes('confirm on your screen'));
     });
+
+    it('assists owner across all BhojanOS Owner Portal features and Telugu/Hindi queries', async () => {
+      const featureCases = [
+        { transcript: 'ఈరోజు సేల్స్ ఎంత?', expectedIntent: 'owner_sales_summary' },
+        { transcript: 'కిచెన్ లో పెండింగ్ ఆర్డర్లు ఎన్ని?', expectedIntent: 'owner_pending_orders' },
+        { transcript: 'Check inventory low stock', expectedIntent: 'owner_inventory_recipes', expectedPath: '/owner/recipes' },
+        { transcript: 'Open POS billing', expectedIntent: 'owner_pos', expectedPath: '/owner/pos' },
+        { transcript: 'Create marketing coupon', expectedIntent: 'owner_marketing', expectedPath: '/owner/marketing' },
+        { transcript: 'Check FSSAI KYC status', expectedIntent: 'owner_kyc', expectedPath: '/owner/kyc' },
+        { transcript: 'Open delivery zones', expectedIntent: 'owner_delivery', expectedPath: '/owner/delivery' },
+        { transcript: 'Show repeat customers', expectedIntent: 'owner_customers', expectedPath: '/owner/customers' },
+        { transcript: 'Update storefront timings', expectedIntent: 'owner_storefront', expectedPath: '/owner/settings' },
+        { transcript: 'Check subscription payments', expectedIntent: 'owner_payments', expectedPath: '/owner/subscription' },
+        { transcript: 'Manage branches', expectedIntent: 'owner_branches', expectedPath: '/owner/branches' },
+      ];
+
+      for (const fc of featureCases) {
+        const outcome = await processVoiceAssistantTurn(
+          {
+            sessionId: 's_owner_all',
+            transcript: fc.transcript,
+            userId: 'owner_1',
+            tenantId: 'mana-inti',
+            mode: 'merchant_ops',
+          },
+          { assertOwnerTenantAccess: async (_uid: string, tid: string) => tid },
+        );
+        assert.equal(outcome.authorized, true);
+        assert.equal(outcome.intent, fc.expectedIntent);
+        if (fc.expectedPath) {
+          assert.equal(outcome.proposedActions?.[0]?.type, 'navigate_owner_route');
+          assert.equal((outcome.proposedActions?.[0]?.payload as any)?.path, fc.expectedPath);
+        }
+      }
+
+      const fallbackWithRoute = await processVoiceAssistantTurn(
+        {
+          sessionId: 's_owner_route',
+          transcript: 'hello',
+          userId: 'owner_1',
+          tenantId: 'mana-inti',
+          mode: 'merchant_ops',
+          context: { currentRoute: '/owner/recipes' } as any,
+        },
+        { assertOwnerTenantAccess: async (_uid: string, tid: string) => tid },
+      );
+      assert.equal(fallbackWithRoute.intent, 'owner_guidance');
+      assert.match(fallbackWithRoute.reply, /\/owner\/recipes/);
+    });
   });
 
   describe('Authoritative Reporting: Business Day & Payment Categories', () => {

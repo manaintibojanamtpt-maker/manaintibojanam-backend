@@ -307,6 +307,17 @@ describe('BhojanOS Owner Voice Assistant — Client & Reliability Tests', () => 
       // Stop mic emits 'audio:end'
       client.stopMicrophoneCapture();
       assert.ok(emittedEvents.some((e) => e.event === 'audio:end'));
+
+      // sendContext emits 'voice:context'
+      client.sendContext({ currentRoute: '/owner/orders' });
+      const ctxEvent = emittedEvents.find((e) => e.event === 'voice:context');
+      assert.ok(ctxEvent);
+      assert.equal(ctxEvent.data.currentRoute, '/owner/orders');
+
+      // resampleTo16k downsamples 48kHz -> 16kHz (ratio 3:1)
+      const input48k = new Float32Array(480);
+      const out16k = (client as any).resampleTo16k(input48k, 48000) as Float32Array;
+      assert.equal(out16k.length, 160);
     });
 
     it('sendText emits voice:turn with tenant and channel metadata', () => {
