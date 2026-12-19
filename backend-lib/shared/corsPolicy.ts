@@ -53,13 +53,18 @@ export function createCorsOptions(allowedOrigins = resolveCorsAllowedOrigins()):
       'Authorization',
       'Cache-Control',
       'Pragma',
+      'traceparent',
+      'X-Bhojan-App',
       'X-Tenant-Id',
+      'X-Correlation-ID',
       'X-Correlation-Id',
       'X-Marketplace-Api-Version',
       'X-Requested-With',
       /** Phase 20 — OrderBhojan canary cohort key (FF_OB_AI_CANARY_HEADERS). */
       'x-ai-canary-key',
     ],
+    exposedHeaders: ['traceparent', 'X-Trace-ID', 'X-Correlation-ID'],
+    optionsSuccessStatus: 204,
     maxAge: 86_400,
   };
 }
