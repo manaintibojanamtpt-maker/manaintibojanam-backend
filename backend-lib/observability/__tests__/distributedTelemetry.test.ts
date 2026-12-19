@@ -89,9 +89,9 @@ test('TelemetryCollector computes real percentiles and isolates staging/test fro
 
   const perf = collector.getPerformanceSnapshot();
   assert.equal(perf.telemetryState, 'AVAILABLE');
-  assert.equal(perf.totalRequests, 2);
-  assert.equal(perf.error5xxCount, 1);
-  assert.equal(perf.p50Ms, 15);
+  assert.equal(perf.totalRequests, 1);
+  assert.equal(perf.error5xxCount, 0);
+  assert.equal(perf.p50Ms, 42.5);
   assert.equal(perf.p95Ms, 42.5);
 });
 

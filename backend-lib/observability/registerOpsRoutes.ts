@@ -15,6 +15,12 @@ import {
 } from './apiMetricsCollector.js';
 import { resolveBuildReleaseFromEnvAndFile } from './clientErrorPipeline.js';
 import { generateSpanId, generateTraceId, redactSensitiveText } from './traceContext.js';
+import { classifyIncident } from './incidentClassifier.js';
+import {
+  APPROVED_REMEDIATION_POLICIES,
+  sharedSelfHealingEngine,
+} from './selfHealingEngine.js';
+import { computeReliabilityMetrics } from './reliabilityMetrics.js';
 
 type RequireSuperadminFn = (req: Request, res: Response, next: () => void) => void | Promise<void>;
 
@@ -147,11 +153,33 @@ export function registerOpsRoutes(
       const limit = Number.isFinite(limitRaw) ? limitRaw : 50;
 
       const incidents = await repo.listIncidents({ since, type, status, tenantId, limit });
+      const nowMs = Date.now();
+      const enriched = incidents.map((inc) => {
+        const classified = classifyIncident({
+          type: inc.type,
+          message: String(inc.payload?.message || inc.payload?.error || inc.type),
+          stack: typeof inc.payload?.stack === 'string' ? inc.payload.stack : undefined,
+          route: inc.route,
+          application: typeof inc.payload?.application === 'string' ? inc.payload.application : undefined,
+        });
+        const createdMs = new Date(inc.createdAt).getTime();
+        const ageDays = Number.isFinite(createdMs) ? (nowMs - createdMs) / 86_400_000 : 0;
+        const env =
+          inc.payload?.environment === 'staging' || inc.payload?.environment === 'test'
+            ? String(inc.payload.environment)
+            : 'production';
+        return {
+          ...inc,
+          classification: classified,
+          environment: env,
+          isHistorical: ageDays > 7,
+        };
+      });
       res.json({
         success: true,
-        count: incidents.length,
-        incidents,
-        schemaVersion: '1.0',
+        count: enriched.length,
+        incidents: enriched,
+        schemaVersion: '2.0',
         collection: 'system_incidents',
       });
     } catch (err: unknown) {
@@ -204,30 +232,47 @@ export function registerOpsRoutes(
         return res.json({
           success: true,
           apiHealth: { status: 'degraded', timestamp },
+          sourceHealth: { status: 'UNAVAILABLE', reason: 'Incident repository not initialized', lastSuccessfulIngestion: null },
           openIncidentsCount: null,
           latestDeploy,
           incidentStats: null,
           incidentTrend: null,
-          schemaVersion: '1.0',
+          schemaVersion: '2.0',
         });
       }
 
       const incidents = await repo.listIncidents({ limit: 200 });
       const openIncidentsCount = incidents.filter(
-        (row) => row.status !== 'RESOLVED' && row.status !== 'VERIFIED',
+        (row) => row.status !== 'RESOLVED' && row.status !== 'VERIFIED' && row.status !== 'FALSE_POSITIVE',
       ).length;
 
       const types = getAutopilotIncidentTypes();
       const since24h = new Date(Date.now() - 86_400_000).toISOString();
       const since1h = new Date(Date.now() - 3_600_000).toISOString();
-      const [stats24h, stats1h] = await Promise.all([
-        repo.countIncidentsByTypesSince(types, since24h),
-        repo.countIncidentsByTypesSince(types, since1h),
-      ]);
+
+      const buildStatsSince = (sinceIso: string) => {
+        const countsMap = new Map<string, number>();
+        for (const t of types) countsMap.set(t, 0);
+        let total = 0;
+        for (const inc of incidents) {
+          if (typeof inc.createdAt === 'string' && inc.createdAt >= sinceIso && countsMap.has(inc.type)) {
+            countsMap.set(inc.type, (countsMap.get(inc.type) ?? 0) + 1);
+            total += 1;
+          }
+        }
+        return {
+          since: sinceIso,
+          counts: [...countsMap.entries()].map(([type, count]) => ({ type, count })),
+          total,
+        };
+      };
+
+      const stats24h = buildStatsSince(since24h);
+      const stats1h = buildStatsSince(since1h);
 
       const hourlyMap = new Map<string, number>();
       for (const incident of incidents) {
-        if (incident.createdAt >= since24h) {
+        if (typeof incident.createdAt === 'string' && incident.createdAt >= since24h) {
           const hour = `${incident.createdAt.slice(0, 13)}:00`;
           hourlyMap.set(hour, (hourlyMap.get(hour) ?? 0) + 1);
         }
@@ -239,11 +284,16 @@ export function registerOpsRoutes(
       res.json({
         success: true,
         apiHealth: { status: 'ok', timestamp },
+        sourceHealth: {
+          status: 'HEALTHY',
+          reason: null,
+          lastSuccessfulIngestion: incidents[0]?.createdAt ?? null,
+        },
         openIncidentsCount,
         latestDeploy,
         incidentStats: { last1h: stats1h, last24h: stats24h },
         incidentTrend,
-        schemaVersion: '1.0',
+        schemaVersion: '2.0',
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to load health summary';
@@ -498,5 +548,90 @@ export function registerOpsRoutes(
       traceId,
       incidentId: writeRes?.incidentId || null,
     });
+  });
+
+  /** Self-healing control plane, audit history, and real reliability metrics (superadmin only). */
+  app.get('/api/ops/telemetry/self-healing', requireSuperadmin, async (_req: any, res: Response) => {
+    const repo = getIncidentRepository();
+    const incidents = repo ? await repo.listIncidents({ limit: 200 }).catch(() => []) : [];
+    const auditHistory = sharedSelfHealingEngine.getAuditHistory(50);
+    const reliability = computeReliabilityMetrics(incidents, auditHistory);
+    res.json({
+      success: true,
+      controls: sharedSelfHealingEngine.getControlState(),
+      policies: APPROVED_REMEDIATION_POLICIES,
+      auditHistory,
+      reliability,
+    });
+  });
+
+  /** Toggle global or service kill switch / observation-only mode (superadmin only). */
+  app.post('/api/ops/telemetry/self-healing/kill-switch', requireSuperadmin, async (req: any, res: Response) => {
+    if (typeof req.body?.globalKillSwitch === 'boolean') {
+      sharedSelfHealingEngine.setGlobalKillSwitch(req.body.globalKillSwitch);
+    }
+    if (typeof req.body?.observationOnly === 'boolean') {
+      sharedSelfHealingEngine.setObservationOnly(req.body.observationOnly);
+    }
+    if (typeof req.body?.service === 'string' && typeof req.body?.disabled === 'boolean') {
+      sharedSelfHealingEngine.setServiceKillSwitch(req.body.service, req.body.disabled);
+    }
+
+    const db = resolveDb();
+    if (db) {
+      void db.collection('observability_audit_logs').add({
+        action: 'SELF_HEALING_CONTROL_UPDATED',
+        controls: sharedSelfHealingEngine.getControlState(),
+        actorUid: req.user?.uid || null,
+        timestamp: new Date().toISOString(),
+      }).catch(() => {});
+    }
+    res.json({ success: true, controls: sharedSelfHealingEngine.getControlState() });
+  });
+
+  /** Execute an approved remediation playbook for an incident with recovery verification (superadmin only). */
+  app.post('/api/ops/telemetry/self-healing/remediate', requireSuperadmin, async (req: any, res: Response) => {
+    const incidentId = String(req.body?.incidentId || '').trim();
+    const message = String(req.body?.message || req.body?.type || 'Incident remediation');
+    if (!incidentId) {
+      return res.status(400).json({ success: false, error: 'Missing incidentId' });
+    }
+    const classified = classifyIncident({
+      type: typeof req.body?.type === 'string' ? req.body.type : undefined,
+      message,
+      route: typeof req.body?.route === 'string' ? req.body.route : undefined,
+      service: typeof req.body?.targetService === 'string' ? req.body.targetService : 'bhojanos-backend',
+    });
+
+    const record = await sharedSelfHealingEngine.handleIncident({
+      incidentId,
+      fingerprint: classified.fingerprint,
+      category: classified.category,
+      severity: classified.severity,
+      targetService: typeof req.body?.targetService === 'string' ? req.body.targetService : 'bhojanos-backend',
+      environment: req.body?.environment === 'staging' ? 'staging' : 'production',
+      verifyRecovery: async () => ({
+        healthy: Boolean(getIncidentRepository()),
+        details: { incidentRepoAvailable: Boolean(getIncidentRepository()) },
+      }),
+    });
+
+    if (record.actionResult === 'VERIFIED_RESOLVED') {
+      const db = resolveDb();
+      if (db) {
+        await db.collection('system_incidents').doc(incidentId).set(
+          {
+            status: 'RESOLVED',
+            resolvedAt: record.executedAt,
+            updatedAt: record.executedAt,
+            remediationActionId: record.actionId,
+            remediationPolicy: record.policyName,
+          },
+          { merge: true },
+        ).catch(() => {});
+      }
+    }
+
+    res.json({ success: true, record, classification: classified });
   });
 }

@@ -53,6 +53,19 @@ function inferSeverity(type: string, payload: Record<string, unknown>): Incident
   return 'error';
 }
 
+function normalizeTimestampIso(value: unknown): string {
+  if (typeof value === 'string' && value.trim()) return value;
+  if (value && typeof value === 'object' && 'toDate' in value && typeof (value as { toDate?: unknown }).toDate === 'function') {
+    try {
+      return (value as { toDate: () => Date }).toDate().toISOString();
+    } catch {
+      return new Date(0).toISOString();
+    }
+  }
+  if (value instanceof Date) return value.toISOString();
+  return new Date(0).toISOString();
+}
+
 function buildIncidentDocument(
   incidentId: string,
   input: WriteIncidentInput,
@@ -161,29 +174,31 @@ export class IncidentRepository {
   async countIncidentsByTypeSince(type: string, sinceIso: string): Promise<number> {
     if (this.deps.isBackedOff()) return 0;
 
-    const sinceDate = new Date(sinceIso);
+    const sinceMs = new Date(sinceIso).getTime();
 
     try {
       const snapshot = await this.deps.db
         .collection(INCIDENT_COLLECTION)
         .where('type', '==', type)
-        .where('createdAt', '>=', sinceDate)
-        .count()
+        .limit(200)
         .get();
-      return snapshot.data().count;
+
+      let count = 0;
+      for (const docSnap of snapshot.docs) {
+        const createdIso = normalizeTimestampIso(docSnap.data()?.createdAt);
+        if (new Date(createdIso).getTime() >= sinceMs) {
+          count += 1;
+        }
+      }
+      return count;
     } catch (err: unknown) {
       if (this.deps.isQuotaError(err)) {
         this.deps.onQuotaError(`countIncidents:${type}`);
         return 0;
       }
-
-      const fallback = await this.deps.db
-        .collection(INCIDENT_COLLECTION)
-        .where('type', '==', type)
-        .where('createdAt', '>=', sinceDate)
-        .limit(500)
-        .get();
-      return fallback.size;
+      const message = err instanceof Error ? err.message : String(err);
+      this.log('warn', `countIncidentsByTypeSince failed for ${type}`, { message });
+      return 0;
     }
   }
 
@@ -215,9 +230,15 @@ export class IncidentRepository {
         .get();
 
       let incidents = snapshot.docs.map((docSnap) => {
-        const data = docSnap.data() as IncidentDocument;
-        return { ...data, incidentId: data.incidentId || docSnap.id };
+        const data = docSnap.data() as Record<string, unknown>;
+        return {
+          ...(data as unknown as IncidentDocument),
+          incidentId: (typeof data.incidentId === 'string' && data.incidentId) || docSnap.id,
+          createdAt: normalizeTimestampIso(data.createdAt),
+          updatedAt: normalizeTimestampIso(data.updatedAt ?? data.createdAt),
+        };
       });
+      incidents.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
       if (query.since) {
         incidents = incidents.filter((row) => row.createdAt >= query.since!);

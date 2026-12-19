@@ -1,6 +1,19 @@
 import { generateSpanId, normalizeRoutePath, redactSensitiveText } from './traceContext.js';
 
 export type TelemetryEnvironment = 'production' | 'staging' | 'test' | 'development';
+export type TrafficClass = 'customer' | 'internal_ops' | 'health_probe' | 'remediation' | 'staging_test';
+
+export function classifyTraffic(
+  route: string | undefined,
+  application: string,
+  environment: TelemetryEnvironment,
+): TrafficClass {
+  if (environment === 'staging' || environment === 'test') return 'staging_test';
+  if (application === 'bhojanos-self-healing') return 'remediation';
+  if (route?.startsWith('/api/ops') || application === 'bhojanos-internal-ops') return 'internal_ops';
+  if (route?.startsWith('/api/health')) return 'health_probe';
+  return 'customer';
+}
 
 export interface TraceSpanRecord {
   traceId: string;
@@ -11,6 +24,7 @@ export interface TraceSpanRecord {
   service: string;
   application: string;
   environment: TelemetryEnvironment;
+  trafficClass?: TrafficClass;
   release: string;
   name: string;
   kind: 'server' | 'client' | 'internal' | 'webhook';
@@ -78,8 +92,11 @@ export class TelemetryCollector {
   private lastIngestionAt: string | null = null;
 
   public recordSpan(span: Omit<TraceSpanRecord, 'spanId'> & { spanId?: string }): TraceSpanRecord {
+    const trafficClass =
+      span.trafficClass ?? classifyTraffic(span.route, span.application, span.environment);
     const normalized: TraceSpanRecord = {
       ...span,
+      trafficClass,
       spanId: span.spanId || generateSpanId(),
       errorMessage: span.errorMessage ? redactSensitiveText(span.errorMessage) : undefined,
     };
@@ -90,7 +107,12 @@ export class TelemetryCollector {
     }
     this.lastIngestionAt = new Date(normalized.startTimeMs + normalized.durationMs).toISOString();
 
-    if (normalized.kind === 'server' && normalized.route && normalized.method) {
+    if (
+      normalized.kind === 'server' &&
+      normalized.route &&
+      normalized.method &&
+      normalized.trafficClass === 'customer'
+    ) {
       const route = normalizeRoutePath(normalized.route);
       const method = normalized.method.toUpperCase();
       const key = `${method} ${route}`;
