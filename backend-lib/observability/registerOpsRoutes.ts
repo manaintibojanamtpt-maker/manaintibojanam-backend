@@ -1,4 +1,5 @@
 import type { Express, Request, Response } from 'express';
+import type { Firestore } from 'firebase-admin/firestore';
 import { getAiObservabilitySnapshot } from '../ai/aiMetricsCollector.js';
 import { isAiGatewayReady, readAiGatewayConfig } from '../ai/aiGatewayConfig.js';
 import { getAiAuditEventRepository } from '../ai/aiAuditPersistence.js';
@@ -8,14 +9,27 @@ import { buildAiCanaryRolloutSnapshot } from '../ai/rollout/aiRolloutContracts.j
 import type { IncidentRepository } from './IncidentRepository.js';
 import { getAutopilotIncidentTypes } from './IncidentRepository.js';
 import { registerAiShadowRoutes } from '../ai/shadow/registerAiShadowRoutes.js';
+import {
+  sharedTelemetryCollector,
+  type TelemetryEnvironment,
+} from './apiMetricsCollector.js';
+import { resolveBuildReleaseFromEnvAndFile } from './clientErrorPipeline.js';
+import { generateSpanId, generateTraceId, redactSensitiveText } from './traceContext.js';
 
 type RequireSuperadminFn = (req: Request, res: Response, next: () => void) => void | Promise<void>;
+
+let _obsDbGetter: (() => Firestore | undefined) | undefined;
+export function setObservabilityDbGetter(getter: () => Firestore | undefined): void {
+  _obsDbGetter = getter;
+}
 
 export function registerOpsRoutes(
   app: Express,
   getIncidentRepository: () => IncidentRepository | undefined,
   requireSuperadmin: RequireSuperadminFn,
+  getDb?: () => Firestore | undefined,
 ): void {
+  const resolveDb = () => getDb?.() ?? _obsDbGetter?.();
   registerAiShadowRoutes(app, requireSuperadmin);
 
   /**
@@ -235,5 +249,254 @@ export function registerOpsRoutes(
       const message = err instanceof Error ? err.message : 'Failed to load health summary';
       res.status(500).json({ success: false, error: message });
     }
+  });
+
+  /** Real distributed trace list (superadmin only). */
+  app.get('/api/ops/telemetry/traces', requireSuperadmin, (req: any, res: Response) => {
+    const includeTest = req.query.includeTest === '1' || req.query.includeTest === 'true';
+    const onlyErrors = req.query.onlyErrors === '1' || req.query.onlyErrors === 'true';
+    const environment =
+      typeof req.query.environment === 'string' && req.query.environment !== 'all'
+        ? (req.query.environment as TelemetryEnvironment)
+        : undefined;
+    const application =
+      typeof req.query.application === 'string' && req.query.application !== 'all'
+        ? req.query.application
+        : undefined;
+    const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : 50;
+    const traces = sharedTelemetryCollector.listRecentTraces({
+      environment,
+      application,
+      onlyErrors,
+      includeTest,
+      limit: Number.isFinite(limitRaw) ? Math.min(100, Math.max(1, limitRaw)) : 50,
+    });
+    res.json({
+      success: true,
+      telemetryState: traces.length > 0 ? 'AVAILABLE' : 'NO TELEMETRY AVAILABLE',
+      count: traces.length,
+      traces,
+    });
+  });
+
+  /** Real distributed trace detail by traceId or correlationId (superadmin only). */
+  app.get('/api/ops/telemetry/traces/:traceId', requireSuperadmin, async (req: any, res: Response) => {
+    const traceId = String(req.params.traceId || '').trim();
+    const includeTest = req.query.includeTest === '1' || req.query.includeTest === 'true';
+    const spans = sharedTelemetryCollector.getTrace(traceId, includeTest);
+
+    const db = resolveDb();
+    if (db && req.user?.uid) {
+      void db
+        .collection('observability_audit_logs')
+        .add({
+          action: 'TRACE_INSPECTED',
+          traceId,
+          actorUid: req.user.uid,
+          actorEmail: req.user.email || null,
+          timestamp: new Date().toISOString(),
+        })
+        .catch(() => {});
+    }
+
+    res.json({
+      success: true,
+      traceId,
+      telemetryState: spans.length > 0 ? 'AVAILABLE' : 'NO TELEMETRY AVAILABLE',
+      spanCount: spans.length,
+      spans,
+    });
+  });
+
+  /** Real API performance percentiles & status breakdown (superadmin only). */
+  app.get('/api/ops/telemetry/performance', requireSuperadmin, (_req: any, res: Response) => {
+    const perf = sharedTelemetryCollector.getPerformanceSnapshot();
+    const release = resolveBuildReleaseFromEnvAndFile();
+    res.json({
+      success: true,
+      release,
+      ...perf,
+    });
+  });
+
+  /** Real deployment & provider integration status (superadmin only). */
+  app.get('/api/ops/telemetry/deployments', requireSuperadmin, (_req: any, res: Response) => {
+    const release = resolveBuildReleaseFromEnvAndFile();
+    res.json({
+      success: true,
+      backend: {
+        provider: 'Render',
+        commitSha: process.env.RENDER_GIT_COMMIT || null,
+        build: release.build,
+        release: release.release,
+        environment: process.env.NODE_ENV || 'development',
+      },
+      integrations: {
+        w3cTraceContext: { configured: true, status: 'ACTIVE' },
+        winstonStructuredLogs: { configured: true, status: 'ACTIVE' },
+        firestoreIncidentRepo: {
+          configured: Boolean(getIncidentRepository()),
+          status: getIncidentRepository() ? 'ACTIVE' : 'SOURCE UNAVAILABLE',
+        },
+        sentry: {
+          configured: Boolean(process.env.SENTRY_DSN),
+          status: process.env.SENTRY_DSN ? 'ACTIVE' : 'INTEGRATION NOT CONFIGURED',
+        },
+        otlpCollector: {
+          configured: Boolean(process.env.OTEL_EXPORTER_OTLP_ENDPOINT),
+          status: process.env.OTEL_EXPORTER_OTLP_ENDPOINT ? 'ACTIVE' : 'INTEGRATION NOT CONFIGURED',
+        },
+        renderLogStream: {
+          configured: Boolean(process.env.RENDER_LOG_STREAM_TOKEN),
+          status: process.env.RENDER_LOG_STREAM_TOKEN ? 'ACTIVE' : 'INTEGRATION NOT CONFIGURED',
+        },
+      },
+    });
+  });
+
+  /** Authorized order diagnostics with customer PII redacted (superadmin only). */
+  app.get('/api/ops/telemetry/orders', requireSuperadmin, async (req: any, res: Response) => {
+    const query = typeof req.query.query === 'string' ? req.query.query.trim() : '';
+    if (!query) {
+      return res.status(400).json({ success: false, error: 'Missing orderId, correlationId, or traceId' });
+    }
+    const db = resolveDb();
+    if (!db) {
+      return res.status(503).json({ success: false, error: 'Firestore unavailable' });
+    }
+
+    try {
+      const orderSnap = await db.collection('orders').doc(query).get();
+      const orderData = orderSnap.exists ? orderSnap.data() : null;
+      const relatedTraces = sharedTelemetryCollector.getTrace(query, true);
+      const repo = getIncidentRepository();
+      const incidents = repo ? await repo.listIncidents({ limit: 50 }) : [];
+      const matchingIncidents = incidents.filter(
+        (inc) =>
+          inc.correlationId === query ||
+          (inc.payload && inc.payload.orderId === query) ||
+          (inc.payload && inc.payload.traceId === query),
+      );
+
+      res.json({
+        success: true,
+        query,
+        order: orderData
+          ? {
+              id: orderSnap.id,
+              tenantId: orderData.tenantId || null,
+              status: orderData.status || null,
+              paymentStatus: orderData.paymentStatus || null,
+              paymentMethod: orderData.paymentMethod || null,
+              totalAmount: orderData.total ?? orderData.totalAmount ?? null,
+              createdAt: orderData.createdAt || null,
+              updatedAt: orderData.updatedAt || null,
+              customerRedacted: true,
+            }
+          : null,
+        spans: relatedTraces,
+        incidents: matchingIncidents,
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Order diagnostics query failed';
+      res.status(500).json({ success: false, error: message });
+    }
+  });
+
+  /** Incident workflow transition: acknowledge / resolve / reopen (superadmin only). */
+  app.post('/api/ops/telemetry/incidents/:incidentId/status', requireSuperadmin, async (req: any, res: Response) => {
+    const incidentId = String(req.params.incidentId || '').trim();
+    const status = typeof req.body?.status === 'string' ? req.body.status : '';
+    const notes = typeof req.body?.notes === 'string' ? redactSensitiveText(req.body.notes).slice(0, 500) : '';
+    const allowed = ['DETECTED', 'RUNNING', 'VERIFIED', 'RESOLVED', 'ESCALATED'];
+    if (!incidentId || !allowed.includes(status)) {
+      return res.status(400).json({ success: false, error: 'Invalid incidentId or status' });
+    }
+
+    const db = resolveDb();
+    if (!db) {
+      return res.status(503).json({ success: false, error: 'Firestore unavailable' });
+    }
+
+    try {
+      const now = new Date().toISOString();
+      await db.collection('system_incidents').doc(incidentId).set(
+        {
+          status,
+          resolutionNotes: notes || undefined,
+          updatedAt: now,
+          updatedByUid: req.user?.uid || null,
+        },
+        { merge: true },
+      );
+      await db.collection('observability_audit_logs').add({
+        action: 'INCIDENT_STATUS_UPDATED',
+        incidentId,
+        status,
+        actorUid: req.user?.uid || null,
+        actorEmail: req.user?.email || null,
+        timestamp: now,
+      });
+      res.json({ success: true, incidentId, status, updatedAt: now });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to update incident status';
+      res.status(500).json({ success: false, error: message });
+    }
+  });
+
+  /** Controlled staging/test telemetry probe (never mixes into production). */
+  app.post('/api/ops/telemetry/staging-probe', requireSuperadmin, async (req: any, res: Response) => {
+    const env = req.body?.environment === 'staging' ? 'staging' : 'test';
+    const scenario = typeof req.body?.scenario === 'string' ? req.body.scenario : 'controlled_probe';
+    const traceId = generateTraceId();
+    const rootSpanId = generateSpanId();
+    const now = Date.now();
+    const release = resolveBuildReleaseFromEnvAndFile();
+
+    sharedTelemetryCollector.recordSpan({
+      traceId,
+      spanId: rootSpanId,
+      correlationId: req.correlationId || traceId,
+      service: 'bhojanos-backend',
+      application: 'staging-probe',
+      environment: env,
+      release: release.release,
+      name: `STAGING_PROBE ${scenario}`,
+      kind: 'server',
+      route: '/api/ops/telemetry/staging-probe',
+      method: 'POST',
+      statusCode: 500,
+      status: 'error',
+      errorMessage: `Controlled ${env} failure probe: ${scenario}`,
+      startTimeMs: now,
+      durationMs: 12.4,
+      attributes: { syntheticTest: true, scenario },
+    });
+
+    const repo = getIncidentRepository();
+    const writeRes = repo
+      ? await repo.writeIncident({
+          type: 'system_errors',
+          status: 'DETECTED',
+          severity: 'warning',
+          source: 'monitoring',
+          correlationId: req.correlationId || traceId,
+          route: '/api/ops/telemetry/staging-probe',
+          payload: {
+            environment: env,
+            syntheticTest: true,
+            traceId,
+            scenario,
+            message: `Controlled ${env} failure probe: ${scenario}`,
+          },
+        })
+      : undefined;
+
+    res.json({
+      success: true,
+      environment: env,
+      traceId,
+      incidentId: writeRes?.incidentId || null,
+    });
   });
 }

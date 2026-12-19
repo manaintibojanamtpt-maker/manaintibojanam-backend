@@ -144,7 +144,15 @@ import {
   getAutopilotIncidentTypes,
   type IncidentRepository,
 } from "./backend-lib/observability/IncidentRepository.js";
-import { registerOpsRoutes } from "./backend-lib/observability/registerOpsRoutes.js";
+import { registerOpsRoutes, setObservabilityDbGetter } from "./backend-lib/observability/registerOpsRoutes.js";
+import { sharedTelemetryCollector } from "./backend-lib/observability/apiMetricsCollector.js";
+import {
+  formatTraceparent,
+  generateSpanId,
+  generateTraceId,
+  parseTraceparent,
+} from "./backend-lib/observability/traceContext.js";
+import { resolveBuildReleaseFromEnvAndFile } from "./backend-lib/observability/clientErrorPipeline.js";
 import { registerAiGatewayRoutes } from "./backend-lib/ai/registerAiGatewayRoutes.js";
 import { registerSarvamTokenFactoryRoutes } from "./backend-lib/ai/sarvamTokenFactoryRoutes.js";
 import { registerVoiceAgentToolsRoutes } from "./backend-lib/voice/voiceAgentTools.js";
@@ -1540,15 +1548,64 @@ app.use('/api/voice', bodyParser.json({ limit: '15mb' }));
 
 app.use(createJsonRawBodyMiddleware());
 
-// Correlation ID Middleware
+// Correlation ID & W3C Trace Context Middleware
 app.use(async (req: any, res, next) => {
+  const startTimeMs = Date.now();
+  const startHr = process.hrtime.bigint();
   let correlationId = req.headers["x-correlation-id"];
   if (!correlationId) {
     const { randomUUID } = await import('crypto');
     correlationId = randomUUID();
   }
+  const incomingTrace = parseTraceparent(req.headers["traceparent"]);
+  const traceId = incomingTrace?.traceId || generateTraceId();
+  const spanId = generateSpanId();
+  const traceparent = formatTraceparent(traceId, spanId, true);
+
   req.correlationId = correlationId;
+  req.traceId = traceId;
+  req.spanId = spanId;
+  req.parentSpanId = incomingTrace?.parentSpanId;
+  req.traceparent = traceparent;
+
   res.setHeader("X-Correlation-ID", correlationId as string);
+  res.setHeader("X-Trace-ID", traceId);
+  res.setHeader("traceparent", traceparent);
+
+  res.on("finish", () => {
+    if (!req.originalUrl?.startsWith("/api/")) return;
+    const durationMs = Number(process.hrtime.bigint() - startHr) / 1_000_000;
+    const envName =
+      process.env.NODE_ENV === "production"
+        ? "production"
+        : process.env.NODE_ENV === "test"
+          ? "test"
+          : "development";
+    const appHeader =
+      typeof req.headers["x-bhojan-app"] === "string" && req.headers["x-bhojan-app"].trim()
+        ? req.headers["x-bhojan-app"].trim()
+        : "bhojanos-backend";
+
+    sharedTelemetryCollector.recordSpan({
+      traceId,
+      spanId,
+      parentSpanId: incomingTrace?.parentSpanId,
+      correlationId: String(correlationId),
+      service: "bhojanos-backend",
+      application: appHeader,
+      environment: envName,
+      release: resolveBuildReleaseFromEnvAndFile().release,
+      name: `${req.method} ${req.originalUrl.split("?")[0]}`,
+      kind: "server",
+      route: req.originalUrl,
+      method: req.method,
+      statusCode: res.statusCode,
+      status: res.statusCode >= 500 ? "error" : "ok",
+      startTimeMs,
+      durationMs: Math.round(durationMs * 100) / 100,
+    });
+  });
+
   next();
 });
 
@@ -3797,6 +3854,7 @@ registerOwnerMenuRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, F
 registerOwnerCategoryRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, FieldValue);
 registerOwnerAnalyticsRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, FieldValue);
 registerOwnerDeliveryIntegrationRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, FieldValue);
+setObservabilityDbGetter(() => _db);
 registerOpsRoutes(app, getIncidentRepository, requireSuperadmin);
 // Use lazy Firestore proxy (same as marketplace routes) — _db is set in startServer().
 registerAiGatewayRoutes(app, {
