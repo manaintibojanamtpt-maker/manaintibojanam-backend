@@ -686,6 +686,21 @@ const ownerApiLimiter = rateLimit({
   message: { success: false, error: 'Too many owner portal requests. Please wait and retry.' },
 });
 
+const platformAdminRateLimitMax = Number(process.env.PLATFORM_ADMIN_RATE_LIMIT_MAX) || (isProductionApi ? 600 : 50_000);
+const platformAdminLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: platformAdminRateLimitMax,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (_req: any, res: any, _next: any, options: any) => {
+    const retryAfterSec = Math.ceil((options.windowMs || 900_000) / 1000);
+    res.setHeader('Retry-After', String(retryAfterSec));
+    res.status(options.statusCode || 429).json({ success: false, error: 'Too many platform admin requests. Please wait before refreshing.', retryAfterSeconds: retryAfterSec });
+  },
+});
+app.use('/api/platform/', platformAdminLimiter);
+app.use('/api/ops/', platformAdminLimiter);
+
 const strictLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 20, // Strict limit for sensitive routes
