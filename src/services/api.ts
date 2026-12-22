@@ -23,6 +23,10 @@ import { resolveOwnerTenantIds } from '../lib/ownerAccess';
 import { ownerApiRequest } from '../lib/ownerProvisioning';
 import { sanitizeFirestoreData } from '../lib/sanitizeFirestoreData';
 import {
+  handlePlatformHttpFailure,
+  runSingleFlightPlatformGet,
+} from '../lib/platformRequestLifecycle';
+import {
   LEGACY_UNPAID_ADMIN_LABEL,
   LEGACY_UNPAID_CUSTOMER_LABEL,
 } from '../config/legacyPaymentCopy';
@@ -997,10 +1001,15 @@ export type SuperadminPlatformPayload = {
 /** Load tenants + leads + releases + metrics via Render API (Admin SDK) — reliable on bhojanos-prod cutover. */
 export const fetchSuperadminPlatformData = async (options?: {
   forceRefreshToken?: boolean;
+  signal?: AbortSignal;
 }): Promise<SuperadminPlatformPayload> => {
   const payload = await platformSuperadminFetch(
-    `/api/platform/superadmin-data?_=${Date.now()}`,
-    { cache: 'no-store', forceRefreshToken: options?.forceRefreshToken },
+    '/api/platform/superadmin-data',
+    {
+      cache: 'no-store',
+      forceRefreshToken: options?.forceRefreshToken,
+      signal: options?.signal,
+    },
   );
 
   const metrics = payload.metrics as PlatformSuperadminMetrics | undefined;
@@ -1092,46 +1101,43 @@ async function platformSuperadminFetch(
   if (!user) throw new Error('You must be signed in.');
 
   const { forceRefreshToken, ...fetchInit } = init ?? {};
-  // Avoid forced token refresh on every poll — only bust cache when explicitly requested.
-  const token = await user.getIdToken(Boolean(forceRefreshToken));
-  const apiBase =
-    typeof window !== 'undefined' &&
-    (window.location.hostname === 'bhojanos.com' || window.location.hostname === 'www.bhojanos.com')
-      ? window.location.origin
-      : API_BASE_URL;
+  const method = (fetchInit.method || 'GET').toUpperCase();
 
-  const res = await fetch(`${apiBase}${path}`, {
-    cache: 'no-store',
-    ...fetchInit,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-      'Cache-Control': 'no-cache',
-      Pragma: 'no-cache',
-      ...(fetchInit.headers ?? {}),
-    },
-  });
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok || payload.success === false) {
-    const normalized = extractApiErrorMessage(payload, 'Platform request failed');
-    const err = new Error(normalized.message) as Error & {
-      status?: number;
-      code?: string;
-      details?: string;
-      correlationId?: string;
-      retryable?: boolean;
-    };
-    err.status = res.status;
-    err.code = normalized.code;
-    err.details = normalized.details;
-    err.correlationId =
-      typeof payload.correlationId === 'string'
-        ? payload.correlationId
-        : res.headers.get('x-correlation-id') || undefined;
-    err.retryable = payload.retryable;
-    throw err;
+  const execute = async () => {
+    // Avoid forced token refresh on every poll — only bust cache when explicitly requested.
+    const token = await user.getIdToken(Boolean(forceRefreshToken));
+    const apiBase =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'bhojanos.com' || window.location.hostname === 'www.bhojanos.com')
+        ? window.location.origin
+        : API_BASE_URL;
+
+    const res = await fetch(`${apiBase}${path}`, {
+      cache: 'no-store',
+      ...fetchInit,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+        ...(fetchInit.headers ?? {}),
+      },
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok || payload.success === false) {
+      const normalized = extractApiErrorMessage(payload, 'Platform request failed');
+      handlePlatformHttpFailure(res, payload, normalized.message);
+    }
+    return payload;
+  };
+
+  if (method === 'GET') {
+    return runSingleFlightPlatformGet(path, execute, {
+      cacheTtlMs: 3000,
+      bypassCache: Boolean(forceRefreshToken),
+    });
   }
-  return payload;
+  return execute();
 }
 
 export type RelationshipIssueCode =
