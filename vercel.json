@@ -166,6 +166,16 @@
       "source": "/cancellation-policy",
       "destination": "/refund-policy",
       "permanent": true
+    },
+    {
+      "source": "/internal/observability",
+      "destination": "/admin/system-health",
+      "permanent": true
+    },
+    {
+      "source": "/observability",
+      "destination": "/admin/system-health",
+      "permanent": true
     }
   ],
   "rewrites": [
