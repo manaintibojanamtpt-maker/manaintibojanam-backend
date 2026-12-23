@@ -417,11 +417,12 @@ const promoteDraftTransaction = async (
         });
       }
 
-      transaction.update(draftRef, {
+      transaction.update(draftRef, sanitizeData({
         status: 'promoted',
         promotedAt: FieldValue.serverTimestamp(),
-        razorpayPaymentId: paymentDetails.razorpayPaymentId,
-      });
+        ...(paymentDetails.razorpayPaymentId ? { razorpayPaymentId: paymentDetails.razorpayPaymentId } : {}),
+        ...(paymentDetails.cashfreePaymentId ? { cashfreePaymentId: paymentDetails.cashfreePaymentId } : {}),
+      }));
       promoted = true;
     });
 
@@ -432,8 +433,8 @@ const promoteDraftTransaction = async (
         action: 'verified',
         actorRole: 'system',
         source: reconciliationSource === 'webhook_recovery' ? 'razorpay_webhook' : 'razorpay_callback',
-        razorpayOrderId: paymentDetails.razorpayOrderId,
-        razorpayPaymentId: paymentDetails.razorpayPaymentId,
+        razorpayOrderId: paymentDetails.razorpayOrderId ?? paymentDetails.cashfreeOrderId ?? null,
+        razorpayPaymentId: paymentDetails.razorpayPaymentId ?? paymentDetails.cashfreePaymentId ?? null,
         previousPaymentStatus: 'pending',
         newPaymentStatus: 'success',
         reconciliationSource,
