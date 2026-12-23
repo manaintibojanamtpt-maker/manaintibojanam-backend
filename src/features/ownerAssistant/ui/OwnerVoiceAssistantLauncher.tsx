@@ -11,21 +11,24 @@ export const OwnerVoiceAssistantLauncher: React.FC = () => {
 
   return (
     <>
-      <div className="fixed bottom-6 right-6 z-40">
+      <div
+        className="fixed z-40 bottom-[calc(88px+var(--fy-safe-bottom,0px))] right-[max(1rem,var(--fy-safe-right,0px))] lg:bottom-[max(1.25rem,var(--fy-safe-bottom,0px))] lg:right-[max(1.5rem,var(--fy-safe-right,0px))]"
+      >
         <button
+          type="button"
           onClick={() => setIsOpen(true)}
-          className="group relative flex items-center gap-2.5 rounded-full border border-amber-500/40 bg-gradient-to-r from-amber-600 to-amber-500 px-4 py-3 text-slate-950 font-semibold shadow-xl transition-all duration-200 hover:scale-105 hover:from-amber-500 hover:to-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400 focus:ring-offset-2 focus:ring-offset-slate-900"
+          className="fy-primary fy-focus group relative flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-bold shadow-[0_14px_30px_-10px_color-mix(in_srgb,var(--fy-950)_65%,transparent)] transition-transform duration-200 hover:scale-[1.03]"
           aria-label="Open BhojanOS Voice Assistant"
         >
           <div className="relative flex items-center justify-center">
-            <Mic className="h-5 w-5" />
+            <Mic className="h-4 w-4" />
             <span className="absolute -top-1 -right-1 flex h-2 w-2">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-slate-950 opacity-75"></span>
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-slate-950"></span>
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#f2f8f4] opacity-75"></span>
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-[#f2f8f4]"></span>
             </span>
           </div>
-          <span className="text-sm font-bold tracking-tight">Voice AI</span>
-          <Sparkles className="h-4 w-4 text-slate-950/70 transition-transform group-hover:rotate-12" />
+          <span className="tracking-tight">Voice AI</span>
+          <Sparkles className="h-3.5 w-3.5 opacity-80 transition-transform group-hover:rotate-12" />
         </button>
       </div>
 

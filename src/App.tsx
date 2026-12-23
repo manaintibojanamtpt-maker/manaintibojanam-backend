@@ -654,7 +654,9 @@ const AppContent: React.FC = () => {
               <Route path="/refund-policy" element={<RefundPolicyPage />} />
               <Route path="/admin" element={<ProtectedRoute adminOnly><AdminPanel /></ProtectedRoute>} />
               <Route path="/super-admin" element={<ProtectedRoute superAdminOnly><BhojanOSSuperAdmin /></ProtectedRoute>} />
-              <Route path="/admin/system-health" element={<ProtectedRoute adminOnly><SystemHealth /></ProtectedRoute>} />
+              <Route path="/admin/system-health" element={<ProtectedRoute superAdminOnly><SystemHealth /></ProtectedRoute>} />
+              <Route path="/internal/observability" element={<Navigate to="/admin/system-health" replace />} />
+              <Route path="/observability" element={<Navigate to="/admin/system-health" replace />} />
               <Route path="/owner/dashboard" element={<OwnerRoute><OwnerLayout><OwnerDashboard /></OwnerLayout></OwnerRoute>} />
               <Route path="/owner/pos" element={<OwnerRoute><OwnerLayout><OwnerPosPage /></OwnerLayout></OwnerRoute>} />
               <Route path="/owner/import-data" element={<OwnerRoute><OwnerLayout><DataImporter /></OwnerLayout></OwnerRoute>} />
