@@ -15,7 +15,9 @@ import {
   createCashfreeOrder,
   fetchCashfreeOrder,
   isCashfreeConfigured,
+  needsPromotedOrderBackfill,
   resolveCashfreeConfig,
+  resolveDraftOrderPayload,
   verifyCashfreeWebhookSignature,
 } from './backend-lib/marketplace/cashfreeService.js';
 import express from "express";
@@ -314,9 +316,26 @@ const promoteDraftTransaction = async (
       }
       
       const draftData = draftSnap.data()!;
-      resolvedTenantId = draftData.orderPayload?.tenantId || draftData.tenantId || 'mana-inti';
+      const resolvedOrderPayload = resolveDraftOrderPayload(draftData as Record<string, unknown>);
+      resolvedTenantId = String(resolvedOrderPayload.tenantId || draftData.tenantId || 'mana-inti');
+      const orderRef = _db!.collection('orders').doc(draftId);
 
       if (draftData.status === 'promoted') {
+        const existingOrderSnap = await transaction.get(orderRef);
+        const existingOrderData = existingOrderSnap.exists ? (existingOrderSnap.data() as Record<string, unknown>) : undefined;
+        if (needsPromotedOrderBackfill(existingOrderData, resolvedOrderPayload)) {
+          transaction.set(
+            orderRef,
+            sanitizeData({
+              ...resolvedOrderPayload,
+              ...(existingOrderData ?? {}),
+              tenantId: existingOrderData?.tenantId || resolvedTenantId,
+            }),
+            { merge: true },
+          );
+          logger.info({ message: "Backfilled promoted order from draft payload", draftId, reconciliationSource });
+          return;
+        }
         logger.info({ message: "Draft already promoted", draftId, reconciliationSource });
         return;
       }
@@ -376,9 +395,8 @@ const promoteDraftTransaction = async (
           : 'razorpay';
       const gatewayLabel = resolvedPaymentMethod === 'cashfree' ? 'Cashfree' : 'Razorpay';
       const verifiedAt = FieldValue.serverTimestamp();
-      const orderRef = _db!.collection('orders').doc(draftId);
       transaction.set(orderRef, sanitizeData({
-        ...draftData.orderPayload,
+        ...resolvedOrderPayload,
         tenantId: resolvedTenantId,
         status: orderStatus,
         paymentMethod: resolvedPaymentMethod,
@@ -4567,7 +4585,7 @@ app.post("/api/create-cashfree-order", strictLimiter, async (req, res) => {
       });
     }
 
-    const orderPayload = (draftDocData.orderPayload || {}) as Record<string, unknown>;
+    const orderPayload = resolveDraftOrderPayload(draftDocData as Record<string, unknown>);
     const cfOrderId = String(draftDocData.cashfreeOrderId || `cf_${String(draftId).slice(0, 32)}`);
     const publicBase = String(process.env.PUBLIC_BACKEND_URL || 'https://manaintibojanam-backend.onrender.com').replace(/\/$/, '');
     const customerPhone = String(orderPayload.customerPhone || orderPayload.phone || '9999999999');

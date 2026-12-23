@@ -7,7 +7,9 @@ import {
   createCashfreeOrder,
   fetchCashfreeOrder,
   formatCashfreePhone,
+  needsPromotedOrderBackfill,
   resolveCashfreeConfig,
+  resolveDraftOrderPayload,
   verifyCashfreeWebhookSignature,
 } from '../cashfreeService.js';
 import { enabledPaymentMethods } from '../projectCheckout.js';
@@ -132,5 +134,56 @@ describe('cashfreeService', () => {
       },
     } as Record<string, unknown>);
     assert.deepEqual(methods, ['cod', 'cashfree', 'upi']);
+  });
+
+  it('resolves both nested legacy drafts and flat marketplace checkout drafts without losing userId or items', () => {
+    const flatDraft = {
+      tenantId: 'inti-bhojanam-gh',
+      orderNumber: 9042,
+      userId: 'uid_customer_1',
+      customerName: 'Aparna',
+      phone: '8885668863',
+      items: [{ name: 'Idli', quantity: 2, price: 60 }],
+      totalAmount: 1,
+      status: 'PENDING_PAYMENT',
+      paymentMethod: 'cashfree',
+      cashfreeOrderId: 'cf_ADkajA3B1BcNFpqRVyEs',
+      cashfreePaymentSessionId: 'session_xyz',
+      amountInPaise: 100,
+      customerAttemptId: 'attempt_1',
+    };
+
+    const resolvedFlat = resolveDraftOrderPayload(flatDraft);
+    assert.equal(resolvedFlat.userId, 'uid_customer_1');
+    assert.equal(resolvedFlat.orderNumber, 9042);
+    assert.equal(resolvedFlat.totalAmount, 1);
+    assert.deepEqual(resolvedFlat.items, [{ name: 'Idli', quantity: 2, price: 60 }]);
+    assert.equal('cashfreePaymentSessionId' in resolvedFlat, false);
+    assert.equal('amountInPaise' in resolvedFlat, false);
+
+    const legacyNested = {
+      orderPayload: { userId: 'uid_legacy', orderNumber: 101, totalAmount: 250 },
+      userId: 'ignored_outer',
+    };
+    assert.deepEqual(resolveDraftOrderPayload(legacyNested), {
+      userId: 'uid_legacy',
+      orderNumber: 101,
+      totalAmount: 250,
+    });
+
+    assert.equal(
+      needsPromotedOrderBackfill(
+        { tenantId: 'inti-bhojanam-gh', status: 'PLACED', paymentStatus: 'success' },
+        resolvedFlat,
+      ),
+      true,
+    );
+    assert.equal(
+      needsPromotedOrderBackfill(
+        { tenantId: 'inti-bhojanam-gh', userId: 'uid_customer_1', orderNumber: 9042, items: [{}] },
+        resolvedFlat,
+      ),
+      false,
+    );
   });
 });

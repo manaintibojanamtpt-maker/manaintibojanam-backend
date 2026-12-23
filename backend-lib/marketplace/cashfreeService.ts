@@ -193,3 +193,56 @@ export function assertCashfreeOrderPaidAndAmountMatches(
     );
   }
 }
+
+const DRAFT_METADATA_KEYS = new Set([
+  'orderPayload',
+  'subscriptionPayload',
+  'status',
+  'createdAt',
+  'updatedAt',
+  'promotedAt',
+  'expiresAt',
+  'amountInPaise',
+  'customerAttemptId',
+  'razorpayOrderId',
+  'razorpayPaymentId',
+  'razorpayPaymentSessionId',
+  'cashfreeOrderId',
+  'cashfreePaymentId',
+  'cashfreePaymentSessionId',
+  'paymentSessionId',
+]);
+
+/**
+ * Resolves the order payload stored in `order_drafts`.
+ * Legacy drafts nest it under `draftData.orderPayload`, whereas marketplace
+ * checkout (`placeMarketplaceOrder`) stores order fields directly at top level.
+ */
+export function resolveDraftOrderPayload(draftData: Record<string, unknown>): Record<string, unknown> {
+  const nested = draftData.orderPayload;
+  if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+    return nested as Record<string, unknown>;
+  }
+  const flat: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(draftData)) {
+    if (!DRAFT_METADATA_KEYS.has(key)) {
+      flat[key] = value;
+    }
+  }
+  return flat;
+}
+
+/**
+ * Detects orders that were promoted from a flat marketplace draft before
+ * `resolveDraftOrderPayload` existed (missing `userId`, `items`, or `orderNumber`).
+ */
+export function needsPromotedOrderBackfill(
+  orderData: Record<string, unknown> | undefined,
+  resolvedPayload: Record<string, unknown>,
+): boolean {
+  if (!orderData) return true;
+  const missingUserId = !orderData.userId && Boolean(resolvedPayload.userId);
+  const missingItems = !Array.isArray(orderData.items) && Array.isArray(resolvedPayload.items);
+  const missingOrderNumber = !orderData.orderNumber && Boolean(resolvedPayload.orderNumber);
+  return missingUserId || missingItems || missingOrderNumber;
+}
