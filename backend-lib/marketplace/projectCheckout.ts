@@ -554,6 +554,7 @@ export function enabledPaymentMethods(tenant: TenantRaw): string[] {
   const methods: string[] = [];
   if (providers.cod?.enabled !== false) methods.push('cod');
   if (providers.razorpay?.enabled === true) methods.push('razorpay');
+  if (providers.cashfree?.enabled === true) methods.push('cashfree');
   if (providers.upi?.enabled === true && providers.upi.upiId) methods.push('upi');
   return methods.length > 0 ? methods : ['cod'];
 }
@@ -562,7 +563,7 @@ export interface MarketplacePlaceRequest extends MarketplaceQuoteRequest {
   clientAttemptId?: string;
   expectedAmountPaise?: number;
   quoteExpiresAt?: string;
-  paymentMethod: 'cod' | 'razorpay' | 'upi';
+  paymentMethod: 'cod' | 'razorpay' | 'cashfree' | 'upi';
   phone: string;
   customerName?: string;
   userId?: string | null;
@@ -587,7 +588,7 @@ export type MarketplacePlaceResult =
       guestTrackingToken?: string;
     }
   | {
-      kind: 'razorpay';
+      kind: 'razorpay' | 'cashfree';
       draftId: string;
       orderNumber: number;
       tenantId: string;
@@ -762,9 +763,12 @@ export async function placeMarketplaceOrder(
   const paymentMethod =
     request.paymentMethod === 'razorpay'
       ? 'razorpay'
-      : request.paymentMethod === 'upi'
-        ? 'upi'
-        : 'cod';
+      : request.paymentMethod === 'cashfree'
+        ? 'cashfree'
+        : request.paymentMethod === 'upi'
+          ? 'upi'
+          : 'cod';
+  const isGatewayPayment = paymentMethod === 'razorpay' || paymentMethod === 'cashfree';
 
   const { tenantId, quote, menuPrices, etaMinutes, deliveryDecision } = await buildMarketplaceQuoteContext(db, request);
 
@@ -772,7 +776,7 @@ export async function placeMarketplaceOrder(
     throw Object.assign(new Error('Checkout total changed; review a fresh quote'), { statusCode: 409 });
   }
   const docId =
-    paymentMethod === 'razorpay'
+    isGatewayPayment
       ? db.collection('order_drafts').doc().id
       : db.collection('orders').doc().id;
 
@@ -815,21 +819,21 @@ export async function placeMarketplaceOrder(
     extra.expiresAt = expiresAt;
     const upiUrl = buildUpiPayUrl({ upiId, merchantName: providers.upi?.merchantName || tenantRaw.name || 'Merchant', amount: quote.grandTotal, orderId: docId, transactionNote: 'OrderBhojan #' + orderNumber });
     result = { kind: 'upi', orderId: docId, orderNumber, tenantId, quote, upiUrl, paymentStatus: 'pending', expiresAt };
-  } else if (paymentMethod === 'razorpay') {
+  } else if (paymentMethod === 'razorpay' || paymentMethod === 'cashfree') {
     extra.amountInPaise = Math.round(quote.grandTotal * 100);
-    result = { kind: 'razorpay', draftId: docId, orderNumber, tenantId, quote, amountInPaise: Number(extra.amountInPaise) };
+    result = { kind: paymentMethod, draftId: docId, orderNumber, tenantId, quote, amountInPaise: Number(extra.amountInPaise) };
   } else result = { kind: 'cod', orderId: docId, orderNumber, tenantId, quote };
   const write = (tx: import('firebase-admin/firestore').Transaction) => {
-    tx.create(db.collection(paymentMethod === 'razorpay' ? 'order_drafts' : 'orders').doc(docId), {
+    tx.create(db.collection(isGatewayPayment ? 'order_drafts' : 'orders').doc(docId), {
       ...orderPayload, ...extra,
       customerAttemptId: request.clientAttemptId ?? null,
       createdAt: fieldValue.serverTimestamp(), updatedAt: fieldValue.serverTimestamp(),
     });
-    if (paymentMethod !== 'razorpay') for (const item of orderItems) {
+    if (!isGatewayPayment) for (const item of orderItems) {
       if (item.menuItemId) tx.update(db.collection('menu').doc(item.menuItemId), { itemOrderCount: fieldValue.increment(item.quantity) });
     }
   };
-  if (!request.userId && result.kind !== 'razorpay') {
+  if (!request.userId && result.kind !== 'razorpay' && result.kind !== 'cashfree') {
     const guestTokenResult = signGuestOrderToken(result.orderId);
     extra.guestTrackingToken = guestTokenResult.token;
     extra.guestTrackingTokenExpiresAt = guestTokenResult.expiresAt.toISOString();

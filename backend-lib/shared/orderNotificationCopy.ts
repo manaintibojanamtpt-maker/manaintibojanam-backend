@@ -35,6 +35,7 @@ export function formatOrderPaymentMethodLabel(paymentMethod: unknown): string {
   if (normalized === 'cod') return 'Cash on Delivery';
   if (normalized === 'upi') return 'UPI';
   if (normalized === 'razorpay' || normalized === 'online') return 'Online (Razorpay)';
+  if (normalized === 'cashfree') return 'Online (Cashfree)';
   if (!normalized) return 'Not specified';
   return normalized.toUpperCase();
 }

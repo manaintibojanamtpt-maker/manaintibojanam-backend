@@ -24,7 +24,9 @@ export function getEnabledPaymentMethods(
 
   const methods: CheckoutPaymentMethod[] = [];
   if (paymentConfig?.providers?.cod?.enabled) methods.push('cod');
-  if (paymentConfig?.providers?.razorpay?.enabled) methods.push('online');
+  if (paymentConfig?.providers?.razorpay?.enabled || (paymentConfig?.providers as Record<string, { enabled?: boolean }>)?.cashfree?.enabled) {
+    methods.push('online');
+  }
   if (paymentConfig?.providers?.upi?.enabled === true && paymentConfig.providers.upi.upiId) {
     methods.push('upi');
   }
@@ -36,9 +38,9 @@ export function resolveDefaultPaymentMethod(
   paymentConfig?: TenantInfo['paymentConfig']
 ): CheckoutPaymentMethod {
   const enabled = getEnabledPaymentMethods(paymentConfig);
-  const preferred = paymentConfig?.defaultProvider;
+  const preferred = paymentConfig?.defaultProvider as string | undefined;
   if (preferred === 'cod' && enabled.includes('cod')) return 'cod';
-  if (preferred === 'razorpay' && enabled.includes('online')) return 'online';
+  if ((preferred === 'razorpay' || preferred === 'cashfree') && enabled.includes('online')) return 'online';
   if (preferred === 'upi' && enabled.includes('upi')) return 'upi';
   return enabled[0];
 }

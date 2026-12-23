@@ -70,6 +70,7 @@ const OwnerSettings: React.FC = () => {
     packingFee: 0,
     codEnabled: true,
     razorpayEnabled: false,
+    cashfreeEnabled: false,
     upiEnabled: false,
     upiId: '',
     posEnabled: true,
@@ -116,6 +117,7 @@ const OwnerSettings: React.FC = () => {
           packingFee: typeof data.pricingConfig?.packingFee === 'number' ? data.pricingConfig.packingFee : 0,
           codEnabled: paymentProviders?.cod?.enabled !== false,
           razorpayEnabled: paymentProviders?.razorpay?.enabled === true,
+          cashfreeEnabled: paymentProviders?.cashfree?.enabled === true,
           upiEnabled: paymentProviders?.upi?.enabled === true,
           upiId: typeof paymentProviders?.upi?.upiId === 'string' ? paymentProviders.upi.upiId : '',
         });
@@ -134,7 +136,7 @@ const OwnerSettings: React.FC = () => {
     e.preventDefault();
     if (!tenantId) return;
 
-    if (!formData.codEnabled && !formData.razorpayEnabled && !formData.upiEnabled) {
+    if (!formData.codEnabled && !formData.razorpayEnabled && !formData.cashfreeEnabled && !formData.upiEnabled) {
       toast.error('Enable at least one payment method');
       return;
     }
@@ -185,12 +187,15 @@ const OwnerSettings: React.FC = () => {
         paymentConfig: {
           defaultProvider: formData.upiEnabled
             ? 'upi'
-            : formData.razorpayEnabled
-              ? 'razorpay'
-              : 'cod',
+            : formData.cashfreeEnabled
+              ? 'cashfree'
+              : formData.razorpayEnabled
+                ? 'razorpay'
+                : 'cod',
           providers: {
             cod: { enabled: formData.codEnabled },
             razorpay: { enabled: formData.razorpayEnabled },
+            cashfree: { enabled: formData.cashfreeEnabled },
             upi: {
               enabled: formData.upiEnabled,
               upiId: formData.upiEnabled ? normalizeUpiId(formData.upiId) : '',
@@ -774,6 +779,13 @@ const OwnerSettings: React.FC = () => {
                         <p className="text-xs text-white/50">UPI, cards & wallets — complete KYC to receive settlements</p>
                       </div>
                       <input type="checkbox" checked={formData.razorpayEnabled} onChange={(e) => setFormData({ ...formData, razorpayEnabled: e.target.checked })} className="w-5 h-5 rounded" />
+                    </label>
+                    <label className="flex items-center justify-between p-4 bg-[#0a0a0a] border border-white/10 rounded-xl cursor-pointer">
+                      <div>
+                        <p className="text-white font-medium">Online (Cashfree)</p>
+                        <p className="text-xs text-white/50">UPI, cards, netbanking & wallets via Cashfree Payments</p>
+                      </div>
+                      <input type="checkbox" checked={formData.cashfreeEnabled} onChange={(e) => setFormData({ ...formData, cashfreeEnabled: e.target.checked })} className="w-5 h-5 rounded" />
                     </label>
                     <label className="flex items-center justify-between p-4 bg-[#0a0a0a] border border-white/10 rounded-xl cursor-pointer">
                       <div>

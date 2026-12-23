@@ -1,5 +1,6 @@
 import { IPaymentProvider } from './IPaymentProvider';
 import { RazorpayProvider } from './providers/RazorpayProvider';
+import { CashfreeProvider } from './providers/CashfreeProvider';
 import { DirectUPIProvider } from './providers/DirectUPIProvider';
 import { CODProvider } from './providers/CODProvider';
 
@@ -8,13 +9,14 @@ export class PaymentFactory {
     switch (providerId.toLowerCase()) {
       case 'razorpay':
         return new RazorpayProvider();
+      case 'cashfree':
+        return new CashfreeProvider();
       case 'upi':
         return new DirectUPIProvider();
       case 'cod':
         return new CODProvider();
       case 'phonepe':
       case 'stripe':
-      case 'cashfree':
       case 'paypal':
         throw new Error(`Provider ${providerId} architecture placeholder reached. Not yet implemented.`);
       default:

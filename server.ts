@@ -10,6 +10,14 @@ if (fs.existsSync(envLocalPath)) {
 dotenv.config(); // fallback to .env
 
 import { createPaymentIntentOnce } from './backend-lib/marketplace/customerCheckoutAttempt.js';
+import {
+  assertCashfreeOrderPaidAndAmountMatches,
+  createCashfreeOrder,
+  fetchCashfreeOrder,
+  isCashfreeConfigured,
+  resolveCashfreeConfig,
+  verifyCashfreeWebhookSignature,
+} from './backend-lib/marketplace/cashfreeService.js';
 import express from "express";
 import dns from "dns";
 import rateLimit from "express-rate-limit";
@@ -282,7 +290,12 @@ const isDraftPaymentExpired = (draftData: Record<string, any>): boolean => {
 
 const promoteDraftTransaction = async (
   draftId: string,
-  paymentDetails: { razorpayOrderId: string, razorpayPaymentId: string },
+  paymentDetails: {
+    razorpayOrderId?: string;
+    razorpayPaymentId?: string;
+    cashfreeOrderId?: string;
+    cashfreePaymentId?: string;
+  },
   reconciliationSource: 'client_callback' | 'webhook_recovery',
   eventId?: string | null
 ): Promise<{ promoted: boolean; tenantId: string }> => {
@@ -321,6 +334,14 @@ const promoteDraftTransaction = async (
         throw new Error('Razorpay order mismatch for this draft.');
       }
 
+      if (
+        draftData.cashfreeOrderId &&
+        paymentDetails.cashfreeOrderId &&
+        draftData.cashfreeOrderId !== paymentDetails.cashfreeOrderId
+      ) {
+        throw new Error('Cashfree order mismatch for this draft.');
+      }
+
       if (eventId) {
         const eventRef = _db!.collection('webhook_events').doc(eventId);
         const eventSnap = await transaction.get(eventRef);
@@ -349,29 +370,38 @@ const promoteDraftTransaction = async (
       }
 
       const orderStatus = draftData.subscriptionPayload ? 'ACTIVE' : 'PLACED';
+      const resolvedPaymentMethod =
+        paymentDetails.cashfreeOrderId || draftData.paymentMethod === 'cashfree'
+          ? 'cashfree'
+          : 'razorpay';
+      const gatewayLabel = resolvedPaymentMethod === 'cashfree' ? 'Cashfree' : 'Razorpay';
       const verifiedAt = FieldValue.serverTimestamp();
       const orderRef = _db!.collection('orders').doc(draftId);
       transaction.set(orderRef, sanitizeData({
         ...draftData.orderPayload,
         tenantId: resolvedTenantId,
         status: orderStatus,
-        paymentMethod: 'razorpay',
+        paymentMethod: resolvedPaymentMethod,
         paymentRail: 'gateway',
         paymentStatus: 'success',
         paymentVerifiedAt: verifiedAt,
-        razorpayOrderId: paymentDetails.razorpayOrderId,
-        razorpayPaymentId: paymentDetails.razorpayPaymentId,
+        ...(paymentDetails.razorpayOrderId ? { razorpayOrderId: paymentDetails.razorpayOrderId } : {}),
+        ...(paymentDetails.razorpayPaymentId ? { razorpayPaymentId: paymentDetails.razorpayPaymentId } : {}),
+        ...(paymentDetails.cashfreeOrderId ? { cashfreeOrderId: paymentDetails.cashfreeOrderId } : {}),
+        ...(paymentDetails.cashfreePaymentId ? { cashfreePaymentId: paymentDetails.cashfreePaymentId } : {}),
         confirmedAt: verifiedAt,
         reconciliationSource,
         reconciliationEventId: eventId || null,
         timeline: [{
           id: `pay-${draftId}`,
           eventType: 'payment_verified',
-          description: `Payment verified via ${reconciliationSource === 'webhook_recovery' ? 'Razorpay webhook' : 'Razorpay checkout'}`,
+          description: `Payment verified via ${reconciliationSource === 'webhook_recovery' ? `${gatewayLabel} webhook` : `${gatewayLabel} checkout`}`,
           triggeredBy: 'system',
           metadata: {
-            razorpayOrderId: paymentDetails.razorpayOrderId,
-            razorpayPaymentId: paymentDetails.razorpayPaymentId,
+            ...(paymentDetails.razorpayOrderId ? { razorpayOrderId: paymentDetails.razorpayOrderId } : {}),
+            ...(paymentDetails.razorpayPaymentId ? { razorpayPaymentId: paymentDetails.razorpayPaymentId } : {}),
+            ...(paymentDetails.cashfreeOrderId ? { cashfreeOrderId: paymentDetails.cashfreeOrderId } : {}),
+            ...(paymentDetails.cashfreePaymentId ? { cashfreePaymentId: paymentDetails.cashfreePaymentId } : {}),
             reconciliationSource,
           },
           timestamp: new Date().toISOString(),
@@ -4450,6 +4480,226 @@ app.post("/api/verify-razorpay-payment", async (req, res) => {
     logger.error({ message: 'Razorpay payment verification error', draftId: req.body?.draftId, error: err.message });
     const errorMessage = err.message || "Failed to verify Razorpay payment.";
     res.status(err.statusCode || 500).json({ success: false, error: errorMessage });
+  }
+});
+
+// ================= CASHFREE APIs =================
+app.post("/api/create-cashfree-order", strictLimiter, async (req, res) => {
+  try {
+    const { draftId, userId, returnUrl } = req.body || {};
+    if (!draftId) {
+      return res.status(400).json({ success: false, error: 'draftId is required for Cashfree order creation' });
+    }
+    if (!_db) {
+      return res.status(500).json({ success: false, error: 'Database not initialized' });
+    }
+
+    const draftDoc = await _db.collection('order_drafts').doc(String(draftId)).get();
+    if (!draftDoc.exists) {
+      return res.status(404).json({ success: false, error: 'Draft not found' });
+    }
+    const draftDocData = draftDoc.data() || {};
+
+    if (draftDocData.status === 'promoted') {
+      return res.status(409).json({ success: false, error: 'This order draft was already paid and promoted.' });
+    }
+
+    if (isDraftPaymentExpired(draftDocData)) {
+      await _db.collection('order_drafts').doc(String(draftId)).update({
+        status: 'expired',
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return res.status(410).json({ success: false, error: 'Payment session expired. Please place the order again.' });
+    }
+
+    const draftUserId = extractDraftUserId(draftDocData as Record<string, unknown>);
+    const bindDecision = await assertRazorpayDraftBindAccess({
+      draftUserId,
+      authHeader: req.headers.authorization as string | undefined,
+      verifyFirebaseToken: verifyFirebaseAuthUser,
+    });
+
+    if (!bindDecision.allowed) {
+      if (!draftDocData.customerAttemptId && !isRazorpayDraftBindEnforced()) {
+        logRazorpayDraftBindWouldBlock(bindDecision, { draftId, draftUserId });
+      } else {
+        return res.status(bindDecision.statusCode || 403).json({
+          success: false,
+          error: bindDecision.error || 'Forbidden',
+          code: bindDecision.reason,
+        });
+      }
+    }
+
+    const finalAmount = resolveCreateRazorpayOrderAmount(draftDocData as Record<string, unknown>);
+    if (!finalAmount || finalAmount <= 0) {
+      return res.status(400).json({ success: false, error: 'Invalid calculated amount' });
+    }
+
+    const cfg = resolveCashfreeConfig();
+    if (!isCashfreeConfigured()) {
+      return res.status(503).json({
+        success: false,
+        error: 'Cashfree is not configured. Set CASHFREE_APP_ID and CASHFREE_SECRET_KEY on the backend.',
+      });
+    }
+
+    const orderPayload = (draftDocData.orderPayload || {}) as Record<string, unknown>;
+    const cfOrderId = String(draftDocData.cashfreeOrderId || `cf_${String(draftId).slice(0, 32)}`);
+    const publicBase = String(process.env.PUBLIC_BACKEND_URL || 'https://manaintibojanam-backend.onrender.com').replace(/\/$/, '');
+    const customerPhone = String(orderPayload.customerPhone || orderPayload.phone || '9999999999');
+    const customerName = String(orderPayload.customerName || 'BhojanOS Customer');
+    const customerEmail = String(orderPayload.notificationEmail || orderPayload.userEmail || 'orders@bhojanos.com');
+    const tenantId = String(orderPayload.tenantId || draftDocData.tenantId || '');
+
+    const cfOrder = await createPaymentIntentOnce(_db, String(draftId), () =>
+      createCashfreeOrder(
+        {
+          orderId: cfOrderId,
+          amountInr: finalAmount,
+          customerId: String(userId || draftUserId || `guest_${String(draftId).slice(0, 12)}`),
+          customerName,
+          customerEmail,
+          customerPhone,
+          returnUrl: typeof returnUrl === 'string' && returnUrl.trim() ? returnUrl.trim() : undefined,
+          notifyUrl: `${publicBase}/api/public/cashfree/webhook`,
+          checkoutContext: `Order ${orderPayload.orderNumber || draftId}`,
+          draftId: String(draftId),
+          tenantId,
+        },
+        cfg,
+      ),
+    );
+
+    await _db.collection('order_drafts').doc(String(draftId)).update({
+      cashfreeOrderId: cfOrder.order_id,
+      cashfreePaymentSessionId: cfOrder.payment_session_id,
+      expiresAt: new Date(Date.now() + PAYMENT_PENDING_DRAFT_TTL_MS),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    res.json({
+      success: true,
+      orderId: cfOrder.order_id,
+      paymentSessionId: cfOrder.payment_session_id,
+      environment: cfg.environment,
+      amount: finalAmount,
+      currency: 'INR',
+    });
+  } catch (err: any) {
+    logger.error({ message: 'Cashfree Order Creation Error', err: err?.message });
+    res.status(err?.statusCode || 500).json({
+      success: false,
+      error: err?.message || 'Failed to create Cashfree order',
+    });
+  }
+});
+
+app.post("/api/verify-cashfree-payment", async (req, res) => {
+  try {
+    const { orderId, draftId } = req.body || {};
+    if (!orderId || !draftId) {
+      return res.status(400).json({ success: false, error: 'orderId and draftId are required for Cashfree verification.' });
+    }
+    if (!_db) {
+      return res.status(500).json({ success: false, error: 'Database not initialized' });
+    }
+    if (!isCashfreeConfigured()) {
+      return res.status(503).json({ success: false, error: 'Cashfree is not configured for verification.' });
+    }
+
+    const draftDoc = await _db.collection('order_drafts').doc(String(draftId)).get();
+    if (!draftDoc.exists) {
+      return res.status(404).json({ success: false, error: 'Order draft not found.' });
+    }
+    const draftData = draftDoc.data() || {};
+    if (isDraftPaymentExpired(draftData)) {
+      await _db.collection('order_drafts').doc(String(draftId)).update({
+        status: 'expired',
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return res.status(410).json({ success: false, error: 'Payment session expired. Please place the order again.' });
+    }
+
+    const cfOrder = await fetchCashfreeOrder(String(orderId));
+    assertCashfreeOrderPaidAndAmountMatches(cfOrder, draftData as Record<string, unknown>);
+
+    const promotion = await promoteDraftTransaction(
+      String(draftId),
+      {
+        cashfreeOrderId: cfOrder.order_id,
+        cashfreePaymentId: String(cfOrder.cf_order_id || cfOrder.order_id),
+      },
+      'client_callback',
+    );
+
+    const orderNumber = draftData.orderPayload?.orderNumber ?? draftData.orderNumber ?? null;
+    res.json({
+      success: true,
+      verified: true,
+      orderId: String(draftId),
+      orderNumber,
+      promoted: promotion.promoted,
+    });
+  } catch (err: any) {
+    logger.error({ message: 'Cashfree payment verification error', draftId: req.body?.draftId, error: err?.message });
+    res.status(err?.statusCode || 500).json({
+      success: false,
+      verified: false,
+      error: err?.message || 'Failed to verify Cashfree payment.',
+    });
+  }
+});
+
+app.post("/api/public/cashfree/webhook", async (req: any, res) => {
+  try {
+    if (!_db) {
+      return res.status(500).json({ success: false, error: 'Database not initialized' });
+    }
+    const cfg = resolveCashfreeConfig();
+    const signature = req.headers['x-webhook-signature'] as string | undefined;
+    const timestamp = req.headers['x-webhook-timestamp'] as string | undefined;
+    const rawBody = req.rawBody ?? JSON.stringify(req.body || {});
+    if (!verifyCashfreeWebhookSignature(rawBody, signature, timestamp, cfg.webhookSecret)) {
+      return res.status(401).json({ success: false, error: 'Invalid Cashfree webhook signature' });
+    }
+
+    const eventType = String(req.body?.type || '').toUpperCase();
+    const orderData = req.body?.data?.order || {};
+    const paymentData = req.body?.data?.payment || {};
+    const cfOrderId = String(orderData.order_id || '');
+    const draftId = String(orderData.order_tags?.draft_id || '').trim();
+    const paymentStatus = String(paymentData.payment_status || '').toUpperCase();
+
+    if (!cfOrderId || (!eventType.includes('PAYMENT_SUCCESS') && paymentStatus !== 'SUCCESS')) {
+      return res.json({ success: true, ignored: true });
+    }
+
+    let resolvedDraftId = draftId;
+    if (!resolvedDraftId) {
+      const snap = await _db.collection('order_drafts').where('cashfreeOrderId', '==', cfOrderId).limit(1).get();
+      if (!snap.empty) resolvedDraftId = snap.docs[0].id;
+    }
+
+    if (!resolvedDraftId) {
+      return res.json({ success: true, ignored: true, reason: 'draft_not_found' });
+    }
+
+    const eventId = `cf_${cfOrderId}_${String(paymentData.cf_payment_id || timestamp || 'webhook')}`;
+    await promoteDraftTransaction(
+      resolvedDraftId,
+      {
+        cashfreeOrderId: cfOrderId,
+        cashfreePaymentId: String(paymentData.cf_payment_id || orderData.cf_order_id || cfOrderId),
+      },
+      'webhook_recovery',
+      eventId,
+    );
+
+    res.json({ success: true, promoted: true, draftId: resolvedDraftId });
+  } catch (err: any) {
+    logger.error({ message: 'Cashfree webhook error', error: err?.message });
+    res.status(500).json({ success: false, error: err?.message || 'Cashfree webhook error' });
   }
 });
 
