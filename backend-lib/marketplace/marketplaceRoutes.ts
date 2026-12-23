@@ -975,11 +975,11 @@ export function registerMarketplaceRoutes(
           }
         }
       const value =
-        result.kind === 'razorpay'
+        result.kind === 'razorpay' || result.kind === 'cashfree'
           ? {
               draftId: result.draftId,
               orderNumber: result.orderNumber,
-              paymentMethod: 'razorpay',
+              paymentMethod: result.kind,
               quote: result.quote,
               amountInPaise: result.amountInPaise,
             }
