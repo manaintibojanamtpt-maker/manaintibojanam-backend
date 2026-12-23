@@ -3698,6 +3698,28 @@ registerMarketplaceRoutes(app, db, {
   sendWhatsAppNotification,
   notifyCustomer,
   quotaTracker: serverQuotaTracker,
+  promoteCashfreeDraftIfPaid: async (draftId: string, userId: string) => {
+    if (!isCashfreeConfigured()) return false;
+    const draftSnap = await db.collection('order_drafts').doc(draftId).get();
+    if (!draftSnap.exists) return false;
+    const draftData = (draftSnap.data() ?? {}) as Record<string, unknown>;
+    const payload = (draftData.orderPayload ?? {}) as Record<string, unknown>;
+    const ownerUid = String(draftData.userId || payload.userId || '');
+    if (!ownerUid || ownerUid !== userId) return false;
+    const cfOrderId = String(draftData.cashfreeOrderId || '');
+    if (!cfOrderId) return false;
+    const cfOrder = await fetchCashfreeOrder(cfOrderId);
+    assertCashfreeOrderPaidAndAmountMatches(cfOrder, draftData);
+    await promoteDraftTransaction(
+      draftId,
+      {
+        cashfreeOrderId: cfOrder.order_id,
+        cashfreePaymentId: String(cfOrder.cf_order_id || cfOrder.order_id),
+      },
+      'client_callback',
+    );
+    return true;
+  },
   log: (level, message, meta) => {
     if (level === "info") logger.info({ message, ...meta });
     else if (level === "warn") logger.warn({ message, ...meta });

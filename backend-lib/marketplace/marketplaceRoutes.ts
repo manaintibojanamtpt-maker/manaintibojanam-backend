@@ -220,6 +220,7 @@ export function registerMarketplaceRoutes(
     sendWhatsAppNotification?: (to: string, message: string) => Promise<void>;
     notifyCustomer?: (order: Record<string, unknown>, status: string) => Promise<void>;
     quotaTracker?: QuotaBackoffTracker;
+    promoteCashfreeDraftIfPaid?: (draftId: string, userId: string) => Promise<boolean>;
     log?: (level: 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
   },
 ): void {
@@ -1084,7 +1085,14 @@ export function registerMarketplaceRoutes(
 
     app.get(`${prefix}/orders/:orderId/tracking`, verifyFirebaseToken, async (req: any, res: Response) => {
       try {
-        const order = await getMarketplaceOrderForUser(db, String(req.params.orderId), req.user.uid, FieldValue);
+        const orderId = String(req.params.orderId);
+        let order = await getMarketplaceOrderForUser(db, orderId, req.user.uid, FieldValue);
+        if (!order && deps?.promoteCashfreeDraftIfPaid) {
+          const promoted = await deps.promoteCashfreeDraftIfPaid(orderId, req.user.uid).catch(() => false);
+          if (promoted) {
+            order = await getMarketplaceOrderForUser(db, orderId, req.user.uid, FieldValue);
+          }
+        }
         if (!order) {
           return res.status(404).json(notFound('Order not found'));
         }
