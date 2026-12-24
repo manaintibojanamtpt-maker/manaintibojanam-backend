@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from 'express';
 import type { Firestore, FieldValue } from 'firebase-admin/firestore';
+import { publishTenantDomainEvent } from './tenantDomainEventBus.js';
 import { assertDeliveryEngineEntitlement } from '../entitlements.ts';
 import {
   completeConnection,
@@ -431,7 +432,18 @@ export function registerOwnerDeliveryIntegrationRoutes(
           },
           { merge: true },
         );
-        res.json({ success: true, tenantId, config: validation.data });
+        const sync = await publishTenantDomainEvent(db, fieldValue, {
+          tenantId,
+          type: 'StoreOperationsUpdated',
+          source: 'owner_delivery_config_put',
+        });
+        res.json({
+          success: true,
+          tenantId,
+          config: validation.data,
+          tenantSyncRevision: sync.tenantSyncRevision,
+          poolSyncRevision: sync.poolSyncRevision,
+        });
       } catch (error: unknown) {
         const err = error as { statusCode?: number; requiresUpgrade?: boolean; message?: string };
         const status = err.statusCode ?? 500;

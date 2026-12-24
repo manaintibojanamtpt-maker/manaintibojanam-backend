@@ -266,7 +266,7 @@ export function registerMarketplaceRoutes(
     return { params, pool: restaurants, poolSyncRevision };
   }
 
-  const DISCOVERY_CACHE_MAX_AGE_SEC = Number(process.env.DISCOVERY_HTTP_CACHE_MAX_AGE_SEC || 60);
+  const DISCOVERY_CACHE_MAX_AGE_SEC = Number(process.env.DISCOVERY_HTTP_CACHE_MAX_AGE_SEC || 0);
 
   const registerDiscoveryRoute = (path: string, collectionId?: DiscoveryCollectionId) => {
     app.get(path, async (req: Request, res: Response) => {

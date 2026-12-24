@@ -8,6 +8,7 @@ import {
 import { publishTenantDomainEvent } from './tenantDomainEventBus.js';
 import { syncTenantGeoIndexEntry } from './geoIndexWriter.js';
 import { inferTenantEventTypeFromLegacySource } from '../domain/TenantDomainEventTypes.js';
+import { clearDiscoveryPoolCache } from './discoveryCache.js';
 
 const SYNC_EVENTS = 'marketplace_sync_events';
 const META_DOC = 'marketplace_meta/global';
@@ -57,6 +58,7 @@ export async function runTenantMarketplaceSync(
   );
 
   const poolSyncRevision = await bumpPoolSyncRevision(db, fieldValue, tenantSyncRevision);
+  clearDiscoveryPoolCache();
 
   await db.collection(SYNC_EVENTS).add({
     tenantId,
