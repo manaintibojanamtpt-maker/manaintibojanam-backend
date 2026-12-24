@@ -244,5 +244,6 @@ export function needsPromotedOrderBackfill(
   const missingUserId = !orderData.userId && Boolean(resolvedPayload.userId);
   const missingItems = !Array.isArray(orderData.items) && Array.isArray(resolvedPayload.items);
   const missingOrderNumber = !orderData.orderNumber && Boolean(resolvedPayload.orderNumber);
-  return missingUserId || missingItems || missingOrderNumber;
+  const missingTimestamps = !orderData.createdAt || !orderData.updatedAt;
+  return missingUserId || missingItems || missingOrderNumber || missingTimestamps;
 }

@@ -183,6 +183,20 @@ describe('cashfreeService', () => {
         { tenantId: 'inti-bhojanam-gh', userId: 'uid_customer_1', orderNumber: 9042, items: [{}] },
         resolvedFlat,
       ),
+      true,
+    );
+    assert.equal(
+      needsPromotedOrderBackfill(
+        {
+          tenantId: 'inti-bhojanam-gh',
+          userId: 'uid_customer_1',
+          orderNumber: 9042,
+          items: [{}],
+          createdAt: '2026-12-24T00:00:00Z',
+          updatedAt: '2026-12-24T00:00:00Z',
+        },
+        resolvedFlat,
+      ),
       false,
     );
   });

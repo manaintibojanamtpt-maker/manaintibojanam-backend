@@ -324,12 +324,20 @@ const promoteDraftTransaction = async (
         const existingOrderSnap = await transaction.get(orderRef);
         const existingOrderData = existingOrderSnap.exists ? (existingOrderSnap.data() as Record<string, unknown>) : undefined;
         if (needsPromotedOrderBackfill(existingOrderData, resolvedOrderPayload)) {
+          const fallbackCreatedAt =
+            existingOrderData?.createdAt ||
+            draftData.createdAt ||
+            existingOrderData?.confirmedAt ||
+            existingOrderData?.paymentVerifiedAt ||
+            FieldValue.serverTimestamp();
           transaction.set(
             orderRef,
             sanitizeData({
               ...resolvedOrderPayload,
               ...(existingOrderData ?? {}),
               tenantId: existingOrderData?.tenantId || resolvedTenantId,
+              createdAt: fallbackCreatedAt,
+              updatedAt: FieldValue.serverTimestamp(),
             }),
             { merge: true },
           );
@@ -395,6 +403,7 @@ const promoteDraftTransaction = async (
           : 'razorpay';
       const gatewayLabel = resolvedPaymentMethod === 'cashfree' ? 'Cashfree' : 'Razorpay';
       const verifiedAt = FieldValue.serverTimestamp();
+      const promotedCreatedAt = draftData.createdAt || verifiedAt;
       transaction.set(orderRef, sanitizeData({
         ...resolvedOrderPayload,
         tenantId: resolvedTenantId,
@@ -403,6 +412,8 @@ const promoteDraftTransaction = async (
         paymentRail: 'gateway',
         paymentStatus: 'success',
         paymentVerifiedAt: verifiedAt,
+        createdAt: promotedCreatedAt,
+        updatedAt: verifiedAt,
         ...(paymentDetails.razorpayOrderId ? { razorpayOrderId: paymentDetails.razorpayOrderId } : {}),
         ...(paymentDetails.razorpayPaymentId ? { razorpayPaymentId: paymentDetails.razorpayPaymentId } : {}),
         ...(paymentDetails.cashfreeOrderId ? { cashfreeOrderId: paymentDetails.cashfreeOrderId } : {}),
