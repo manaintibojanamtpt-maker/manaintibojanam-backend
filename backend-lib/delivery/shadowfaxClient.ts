@@ -61,8 +61,10 @@ export interface HyperlocalServiceabilityRequest {
   readonly drop_longitude: string | number;
   readonly paid: 'true' | 'false' | boolean;
   readonly order_value: number;
-  readonly client_order_id?: string;
-  readonly stage?: string;
+  readonly COID?: string;
+  readonly stage_of_check?: 'pre_order' | 'post_order';
+  readonly rain_flag?: boolean;
+  readonly client_surge?: number;
 }
 
 export interface HyperlocalOrderRequest {
@@ -207,7 +209,7 @@ function validateCoordinate(value: unknown, label: string): number {
 
 function normalizePincode(value: string, product: 'forward' | 'reverse'): string {
   const normalized = value.trim();
-  if (!/^\d{6}$/.test(normalized)) {
+  if (!/^[1-9]\d{5}$/.test(normalized)) {
     throw new ShadowfaxApiError({
       message: 'A valid six-digit Indian pincode is required for Shadowfax logistics.',
       statusCode: 400,
@@ -307,7 +309,8 @@ export class ShadowfaxClient {
         body: form.toString(),
         signal: controller.signal,
       });
-      const payload = asRecord(await response.json().catch(() => ({})));
+      const rawPayload = await response.json().catch(() => ({}));
+      const payload = asRecord(rawPayload);
       if (!response.ok) {
         throw new ShadowfaxApiError({
           message: 'Shadowfax ' + product + ' OAuth token request failed (' + response.status + ').',
@@ -399,7 +402,7 @@ export class ShadowfaxClient {
           providerMessage: providerMessage(payload),
         });
       }
-      return payload as T;
+      return rawPayload as T;
     } catch (error) {
       if (error instanceof ShadowfaxApiError) throw error;
       throw new ShadowfaxApiError({
@@ -433,7 +436,7 @@ export class ShadowfaxClient {
       'api/v1/order-serviceability/',
       { method: 'PUT', body: input },
     );
-    if (payload.serviceable !== true && asRecord(payload.data).serviceable !== true) {
+    if (payload.serviceable !== true) {
       throw new ShadowfaxApiError({
         message: 'Shadowfax Hyperlocal reports this pickup/drop route is not serviceable.',
         statusCode: 422,
@@ -485,7 +488,7 @@ export class ShadowfaxClient {
   async checkPincodeServiceability(
     product: 'forward' | 'reverse',
     input: ShadowfaxPincodeServiceabilityRequest,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<unknown> {
     const pincodes = [...new Set(input.pincodes.map((value) => normalizePincode(value, product)))];
     if (pincodes.length === 0) throw new Error('At least one pincode is required');
     return this.request(product, 'v1/clients/serviceability/', {
@@ -509,9 +512,9 @@ export class ShadowfaxClient {
         service: check.service,
         pincodes: [check.pincode],
       });
-      const rows = Array.isArray(raw.data) ? raw.data : Array.isArray(raw.results) ? raw.results : [];
-      const row = asRecord(rows[0]);
-      const services = Array.isArray(row.services) ? row.services.map(String) : [];
+      const rows = Array.isArray(raw) ? raw : [];
+      const row = rows.map(asRecord).find((candidate) => String(candidate.code) === check.pincode);
+      const services = Array.isArray(row?.services) ? row.services.map((value) => String(value).toLowerCase()) : [];
       const requiredTier = check.service === 'seller_pickup'
         ? (surface ? 'Surface_Mkt' : 'Marketplace')
         : check.service === 'seller_delivery'
@@ -532,7 +535,7 @@ export class ShadowfaxClient {
     const returnService = input.returnType === 'seller' ? 'seller_delivery' : 'warehouse_return';
     const returnTier = input.returnType === 'seller'
       ? (surface ? 'Surface_RTS' : 'RTS')
-      : (surface ? 'Surface_RTO' : 'RTO');
+      : (surface ? 'surface_RTO' : 'RTO');
     const pickupRaw = await this.checkPincodeServiceability('reverse', {
       service: 'customer_pickup',
       pincodes: [input.customerPincode],
@@ -541,12 +544,13 @@ export class ShadowfaxClient {
       service: returnService,
       pincodes: [input.returnPincode],
     });
-    const extractServices = (raw: Record<string, unknown>) => {
-      const rows = Array.isArray(raw.data) ? raw.data : Array.isArray(raw.results) ? raw.results : [];
-      return Array.isArray(asRecord(rows[0]).services) ? (asRecord(rows[0]).services as unknown[]).map(String) : [];
+    const extractServices = (raw: unknown, pincode: string) => {
+      const rows = Array.isArray(raw) ? raw : [];
+      const row = rows.map(asRecord).find((candidate) => String(candidate.code) === pincode);
+      return Array.isArray(row?.services) ? row.services.map((value) => String(value).toLowerCase()) : [];
     };
-    const pickupServices = extractServices(pickupRaw);
-    const returnServices = extractServices(returnRaw);
+    const pickupServices = extractServices(pickupRaw, input.customerPincode);
+    const returnServices = extractServices(returnRaw, input.returnPincode);
     const pickupTier = surface ? 'Surface' : 'Regular';
     const legs = [
       { service: 'customer_pickup', pincode: input.customerPincode, requiredTier: pickupTier, serviceable: pickupServices.includes(pickupTier), raw: pickupRaw },
@@ -622,4 +626,21 @@ export class ShadowfaxClient {
 
 export function createShadowfaxClient(options?: ConstructorParameters<typeof ShadowfaxClient>[0]): ShadowfaxClient {
   return new ShadowfaxClient(options);
+}
+
+export function verifyShadowfaxWebhookAuthorization(
+  product: ShadowfaxProduct,
+  candidate: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const key = product === 'hyperlocal'
+    ? 'SHADOWFAX_HYPERLOCAL_WEBHOOK_AUTHORIZATION'
+    : product === 'forward'
+      ? 'SHADOWFAX_FORWARD_WEBHOOK_AUTHORIZATION'
+      : 'SHADOWFAX_REVERSE_WEBHOOK_AUTHORIZATION';
+  const expected = env[key]?.trim() || env.SHADOWFAX_WEBHOOK_AUTHORIZATION?.trim();
+  if (!expected || !candidate) return false;
+  const left = Buffer.from(expected, 'utf8');
+  const right = Buffer.from(candidate.trim(), 'utf8');
+  return left.length === right.length && timingSafeEqual(left, right);
 }
