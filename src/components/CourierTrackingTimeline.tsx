@@ -231,7 +231,7 @@ export function CourierTrackingTimeline({ order }: CourierTrackingTimelineProps)
 
       {/* Provider Name */}
       <div className="text-center text-xs text-gray-500 pt-2 border-t">
-        Powered by {order.courierProvider === 'porter' ? 'Porter' : 'Rapido'}
+        Powered by {order.courierProvider === 'shadowfax' ? 'Shadowfax' : order.courierProvider === 'porter' ? 'Porter' : 'Rapido'}
       </div>
     </div>
   );

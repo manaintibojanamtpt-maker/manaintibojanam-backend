@@ -32,6 +32,7 @@ type OwnerAccessFn = (
 ) => Promise<string>;
 
 const PROVIDERS = new Set<DeliveryProviderId>([
+  'shadowfax',
   'porter',
   'uber_direct',
   'rapido',
@@ -169,7 +170,9 @@ export function registerOwnerDeliveryIntegrationRoutes(
         await assertDeliveryEngineEntitlement(db, tenantId);
         const body = req.body ?? {};
         const credentials =
-          body.credentials && typeof body.credentials === 'object'
+          provider !== 'shadowfax' &&
+          body.credentials &&
+          typeof body.credentials === 'object'
             ? (body.credentials as Record<string, string>)
             : undefined;
         const connection = await completeConnection(deps, {

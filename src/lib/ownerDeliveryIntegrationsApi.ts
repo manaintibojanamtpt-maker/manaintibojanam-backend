@@ -1,6 +1,6 @@
 import { ownerApiRequest } from './ownerProvisioning';
 
-export type DeliveryProviderId = 'porter' | 'uber_direct' | 'rapido' | 'self_pickup';
+export type DeliveryProviderId = 'shadowfax' | 'porter' | 'uber_direct' | 'rapido' | 'self_pickup';
 
 export interface CredentialFieldHelp {
   key: string;

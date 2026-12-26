@@ -149,6 +149,7 @@ import { queryMenuForTenant } from "./backend-lib/marketplace/menuTenantQuery.js
 import { requireEntitlement } from "./backend-lib/entitlements.js";
 import { registerOwnerAnalyticsRoutes } from "./backend-lib/marketplace/ownerAnalyticsRoutes.js";
 import { registerOwnerDeliveryIntegrationRoutes } from "./backend-lib/marketplace/ownerDeliveryIntegrationRoutes.js";
+import { registerShadowfaxRoutes } from "./backend-lib/marketplace/shadowfaxWebhookRoutes.js";
 import {
   createIncidentRepository,
   getAutopilotIncidentTypes,
@@ -3951,6 +3952,7 @@ registerOwnerMenuRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, F
 registerOwnerCategoryRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, FieldValue);
 registerOwnerAnalyticsRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, FieldValue);
 registerOwnerDeliveryIntegrationRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, FieldValue);
+registerShadowfaxRoutes(app, db, verifyFirebaseToken, assertOwnerTenantAccess, requireSuperadmin, FieldValue);
 setObservabilityDbGetter(() => _db);
 registerOpsRoutes(app, getIncidentRepository, requireSuperadmin);
 // Use lazy Firestore proxy (same as marketplace routes) — _db is set in startServer().

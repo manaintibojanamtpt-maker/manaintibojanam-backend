@@ -1,7 +1,7 @@
 import type { DeliveryConnectionServiceDeps } from './deliveryConnectionService.js';
-import { loadTenantProviderCredentials } from './deliveryConnectionService.js';
+import { getTenantProviderConnection, loadTenantProviderCredentials } from './deliveryConnectionService.js';
 import { getDeliveryAdapter } from './adapters/index.js';
-import type { DeliveryDispatchResult } from './adapters/types.js';
+import type { DeliveryDispatchRequest, DeliveryDispatchResult } from './adapters/types.js';
 import type { DeliveryProviderId } from './providerCapabilityMatrix.js';
 
 export interface OrchestratedDispatchInput {
@@ -12,6 +12,17 @@ export interface OrchestratedDispatchInput {
   readonly customerPhone: string;
   readonly pickupAddress: string;
   readonly dropoffAddress: string;
+  readonly pickupLat?: number;
+  readonly pickupLng?: number;
+  readonly dropoffLat?: number;
+  readonly dropoffLng?: number;
+  readonly pickupName?: string;
+  readonly pickupPhone?: string;
+  readonly pickupCity?: string;
+  readonly dropoffCity?: string;
+  readonly orderPaid?: boolean;
+  readonly orderItems?: DeliveryDispatchRequest['orderItems'];
+  readonly deliveryInstructions?: string;
   readonly orderTotal?: number;
   /** Owner-pasted tracking URL for manual fallback. */
   readonly manualTrackingUrl?: string;
@@ -38,6 +49,7 @@ export interface OrchestratedDispatchResult {
 }
 
 const PROVIDER_LABEL: Record<DeliveryProviderId, string> = {
+  shadowfax: 'Shadowfax',
   porter: 'Porter',
   uber_direct: 'Uber',
   rapido: 'Rapido',
@@ -68,16 +80,37 @@ export async function orchestrateTenantDispatch(
     };
   }
 
-  const loaded = await loadTenantProviderCredentials(deps, input.tenantId, input.provider);
   const adapter = getDeliveryAdapter(input.provider);
+  const isPlatformManagedShadowfax = input.provider === 'shadowfax';
+  const tenantConnection = isPlatformManagedShadowfax
+    ? await getTenantProviderConnection(deps, input.tenantId, 'shadowfax')
+    : null;
+  const loaded = isPlatformManagedShadowfax
+    ? null
+    : await loadTenantProviderCredentials(deps, input.tenantId, input.provider);
+
+  const canAttemptApi = isPlatformManagedShadowfax
+    ? Boolean(adapter && (!tenantConnection || tenantConnection.status === 'connected'))
+    : Boolean(loaded && adapter && loaded.connection.connectionType !== 'manual_only');
 
   // Connected + API-capable → attempt provider booking.
-  if (loaded && adapter && loaded.connection.connectionType !== 'manual_only') {
-    const result = await adapter.createDispatch(loaded.credentials, {
+  if (canAttemptApi && adapter) {
+    const result = await adapter.createDispatch(loaded?.credentials ?? {}, {
       tenantId: input.tenantId,
       orderId: input.orderId,
       pickupAddress: input.pickupAddress,
       dropoffAddress: input.dropoffAddress,
+      pickupLat: input.pickupLat,
+      pickupLng: input.pickupLng,
+      dropoffLat: input.dropoffLat,
+      dropoffLng: input.dropoffLng,
+      pickupName: input.pickupName,
+      pickupPhone: input.pickupPhone,
+      pickupCity: input.pickupCity,
+      dropoffCity: input.dropoffCity,
+      orderPaid: input.orderPaid,
+      orderItems: input.orderItems,
+      deliveryInstructions: input.deliveryInstructions,
       customerName: input.customerName,
       customerPhone: input.customerPhone,
       orderTotal: input.orderTotal,
@@ -167,6 +200,7 @@ export async function orchestrateTenantDispatch(
 
 export function mapUiPartnerToProviderId(partner: string): DeliveryProviderId {
   const v = partner.trim().toLowerCase();
+  if (v.includes('shadowfax')) return 'shadowfax';
   if (v.includes('porter')) return 'porter';
   if (v.includes('uber')) return 'uber_direct';
   if (v.includes('rapido')) return 'rapido';

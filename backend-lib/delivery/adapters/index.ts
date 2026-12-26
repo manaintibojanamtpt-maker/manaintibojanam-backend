@@ -2,10 +2,12 @@ import type { DeliveryProviderId } from '../providerCapabilityMatrix.js';
 import { porterAdapter } from './porterAdapter.js';
 import { rapidoAdapter } from './rapidoAdapter.js';
 import { manualFallbackAdapter } from './manualFallbackAdapter.js';
+import { shadowfaxAdapter } from './shadowfaxAdapter.js';
 import { uberDirectAdapter } from './uberDirectAdapter.js';
 import type { DeliveryProviderAdapter } from './types.js';
 
 const ADAPTERS: Record<DeliveryProviderId, DeliveryProviderAdapter> = {
+  shadowfax: shadowfaxAdapter,
   uber_direct: uberDirectAdapter,
   porter: porterAdapter,
   rapido: rapidoAdapter,
@@ -28,6 +30,7 @@ export type {
 export { isValidQuoteCoordinate, isQuoteExpired } from './types.js';
 
 export {
+  shadowfaxAdapter,
   uberDirectAdapter,
   porterAdapter,
   rapidoAdapter,

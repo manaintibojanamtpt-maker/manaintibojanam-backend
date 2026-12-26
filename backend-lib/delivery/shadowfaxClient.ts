@@ -131,6 +131,10 @@ const oauthCache = new Map<string, OAuthCacheEntry>();
 const TOKEN_REFRESH_SKEW_MS = 60_000;
 const DEFAULT_TIMEOUT_MS = 12_000;
 
+export function clearShadowfaxOAuthCacheForTesting(): void {
+  oauthCache.clear();
+}
+
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -311,6 +315,9 @@ export class ShadowfaxClient {
       });
       const rawPayload = await response.json().catch(() => ({}));
       const payload = asRecord(rawPayload);
+      if (response.status === 401 && !this.config.credentials[product].token) {
+        oauthCache.delete(product + ':' + this.config.environment);
+      }
       if (!response.ok) {
         throw new ShadowfaxApiError({
           message: 'Shadowfax ' + product + ' OAuth token request failed (' + response.status + ').',
@@ -391,7 +398,11 @@ export class ShadowfaxClient {
         ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
         signal: controller.signal,
       });
-      const payload = asRecord(await response.json().catch(() => ({})));
+      const rawPayload = await response.json().catch(() => ({}));
+      const payload = asRecord(rawPayload);
+      if (response.status === 401 && !this.config.credentials[product].token) {
+        oauthCache.delete(product + ':' + this.config.environment);
+      }
       if (!response.ok) {
         throw new ShadowfaxApiError({
           message: 'Shadowfax ' + product + ' API request failed (' + response.status + ').',
@@ -449,7 +460,14 @@ export class ShadowfaxClient {
     return payload;
   }
 
-  async placeHyperlocalOrder(input: HyperlocalOrderRequest): Promise<{ sfxOrderId: string; raw: Record<string, unknown> }> {
+  async placeHyperlocalOrder(input: HyperlocalOrderRequest): Promise<{
+    sfxOrderId: string;
+    trackUrl?: string;
+    deliveryCost?: number;
+    providerStatus?: string;
+    clientOrderId: string;
+    raw: Record<string, unknown>;
+  }> {
     if (!input.client_code || !input.order_details?.client_order_id) {
       throw new ShadowfaxApiError({
         message: 'Shadowfax Hyperlocal requires client_code and a stable client_order_id.',
@@ -477,7 +495,29 @@ export class ShadowfaxClient {
         providerMessage: providerMessage(payload),
       });
     }
-    return { sfxOrderId, raw: payload };
+    const trackUrlRaw = data.track_url ?? payload.track_url;
+    const trackUrl = typeof trackUrlRaw === 'string' && trackUrlRaw.trim() ? trackUrlRaw.trim() : undefined;
+    const rawCost = data.delivery_cost ?? payload.delivery_cost;
+    const deliveryCost = typeof rawCost === 'number' && Number.isFinite(rawCost) ? rawCost : undefined;
+    const rawStatus = data.status ?? payload.status;
+    const providerStatus = typeof rawStatus === 'string' && rawStatus.trim() ? rawStatus.trim() : undefined;
+    return {
+      sfxOrderId,
+      trackUrl,
+      deliveryCost,
+      providerStatus,
+      clientOrderId: input.order_details.client_order_id,
+      raw: payload,
+    };
+  }
+
+  async cancelHyperlocalOrder(sfxOrderId: string, reason: string = 'cancelled_by_merchant'): Promise<Record<string, unknown>> {
+    if (!sfxOrderId.trim()) throw new Error('sfxOrderId is required');
+    return this.request('hyperlocal', 'api/v2/orders/' + encodeURIComponent(sfxOrderId) + '/cancel/', {
+      method: 'POST',
+      body: { reason },
+      mutation: true,
+    });
   }
 
   async getHyperlocalOrderStatus(sfxOrderId: string): Promise<Record<string, unknown>> {
@@ -520,7 +560,13 @@ export class ShadowfaxClient {
         : check.service === 'seller_delivery'
           ? (surface ? 'Surface_RTS' : 'RTS')
           : (surface ? 'Surface' : 'Regular');
-      return { service: check.service, pincode: check.pincode, requiredTier, serviceable: services.includes(requiredTier), raw };
+      return {
+        service: check.service,
+        pincode: check.pincode,
+        requiredTier,
+        serviceable: services.includes(requiredTier.toLowerCase()),
+        raw,
+      };
     }));
     return { serviceable: legs.every((leg) => leg.serviceable), legs };
   }
@@ -553,8 +599,20 @@ export class ShadowfaxClient {
     const returnServices = extractServices(returnRaw, input.returnPincode);
     const pickupTier = surface ? 'Surface' : 'Regular';
     const legs = [
-      { service: 'customer_pickup', pincode: input.customerPincode, requiredTier: pickupTier, serviceable: pickupServices.includes(pickupTier), raw: pickupRaw },
-      { service: returnService, pincode: input.returnPincode, requiredTier: returnTier, serviceable: returnServices.includes(returnTier), raw: returnRaw },
+      {
+        service: 'customer_pickup',
+        pincode: input.customerPincode,
+        requiredTier: pickupTier,
+        serviceable: pickupServices.includes(pickupTier.toLowerCase()),
+        raw: pickupRaw,
+      },
+      {
+        service: returnService,
+        pincode: input.returnPincode,
+        requiredTier: returnTier,
+        serviceable: returnServices.includes(returnTier.toLowerCase()),
+        raw: returnRaw,
+      },
     ];
     return { serviceable: legs.every((leg) => leg.serviceable), legs };
   }
