@@ -20,6 +20,12 @@ import {
   processShadowfaxLocationWebhook,
   processShadowfaxStatusWebhook,
 } from '../shadowfaxDispatchService.js';
+import {
+  SHADOWFAX_STORE_REGISTRY_COLLECTION,
+  getShadowfaxStoreMapping,
+  resolveShadowfaxHyperlocalModeForTenant,
+  upsertShadowfaxStoreMapping,
+} from '../shadowfaxStoreRegistry.js';
 
 function createMockFirestore(initial: Record<string, Record<string, Record<string, unknown>>> = {}) {
   const store = new Map<string, Map<string, Record<string, unknown>>>();
@@ -406,5 +412,277 @@ describe('Shadowfax Multi-Logistics Integration', () => {
 
     assert.equal(mapUiPartnerToProviderId('Shadowfax'), 'shadowfax');
     assert.equal(shadowfaxAdapter.provider, 'shadowfax');
+  });
+
+  it('uses Token auth (never OAuth2) and correct staging/prod URLs for Dedicated Store', async () => {
+    process.env.SHADOWFAX_ENV = 'staging';
+    process.env.SHADOWFAX_LIVE = '1';
+    process.env.SHADOWFAX_HYPERLOCAL_DEDICATED_STAGING_TOKEN = 'ded_stg_tok_test';
+    process.env.SHADOWFAX_HYPERLOCAL_DEDICATED_TOKEN = 'ded_prod_tok_test';
+
+    const calls: Array<{ url: string; method: string; auth: string; body: any }> = [];
+    const mockFetch = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const auth = String((init?.headers as Record<string, string> | undefined)?.Authorization || '');
+      calls.push({ url, method: init?.method || 'GET', auth, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (url.includes('/api/v2/store_serviceability/')) {
+        return new Response(
+          JSON.stringify({
+            serviceable: true,
+            available_rider_count: 3,
+            busy_rider_count: 1,
+            delivery_cost: 42,
+            pickup_rain_mode_flag: true,
+            drop_rain_mode_flag: false,
+            rain_surge_amount: 10,
+            reason: 'OK',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/v2/stores/orders/')) {
+        return new Response(JSON.stringify({ sfx_order_id: 'SFX_DS_101', track_url: 'https://track.sfx/ds101' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ sfx_order_id: 'SFX_DS_101', status: 'ALLOTED' }), { status: 200 });
+    };
+
+    const stgClient = createShadowfaxClient({ fetchFn: mockFetch });
+    const svc = await stgClient.checkDedicatedStoreServiceability({
+      store_code: 'IB_PUNE_01',
+      drop_latitude: 18.54,
+      drop_longitude: 73.81,
+      paid: true,
+      order_value: 299,
+    });
+    assert.equal(svc.availableRiderCount, 3);
+    assert.equal(svc.busyRiderCount, 1);
+    assert.equal(svc.deliveryCost, 42);
+    assert.equal(svc.pickupRainModeFlag, true);
+    assert.equal(svc.dropRainModeFlag, false);
+    assert.equal(svc.rainSurgeAmount, 10);
+
+    const booked = await stgClient.placeDedicatedStoreOrder({
+      store_code: 'IB_PUNE_01',
+      pickup_contact_number: '9999999999',
+      order_details: { order_value: 299, paid: true, client_order_id: 'bhojan_ds_1' },
+      customer_details: { name: 'Asha', contact_number: '8888888888', address: 'Baner', city: 'Pune', latitude: 18.54, longitude: 73.81 },
+      product_details: [{ name: 'Thali', price: 299, quantity: 1 }],
+    });
+    assert.equal(booked.sfxOrderId, 'SFX_DS_101');
+    await stgClient.getDedicatedStoreOrderStatus('SFX_DS_101');
+
+    assert.equal(calls.length, 3);
+    assert.equal(calls[0].url, 'https://hlbackend.staging.shadowfax.in/api/v2/store_serviceability/');
+    assert.equal(calls[0].method, 'PUT');
+    assert.equal(calls[0].auth, 'Token ded_stg_tok_test');
+    assert.equal(calls[1].url, 'https://hlbackend.staging.shadowfax.in/api/v2/stores/orders/');
+    assert.equal(calls[1].auth, 'Token ded_stg_tok_test');
+    assert.equal(calls[2].url, 'https://hlbackend.staging.shadowfax.in/api/v2/orders/SFX_DS_101/status/');
+    assert.equal(calls[2].auth, 'Token ded_stg_tok_test');
+
+    process.env.SHADOWFAX_ENV = 'production';
+    const prodClient = createShadowfaxClient({ fetchFn: mockFetch });
+    await prodClient.getDedicatedStoreOrderStatus('SFX_DS_101');
+    assert.equal(calls[3].url, 'https://api.shadowfax.in/api/v2/orders/SFX_DS_101/status/');
+    assert.equal(calls[3].auth, 'Token ded_prod_tok_test');
+  });
+
+  it('rejects Dedicated Store serviceability when available_rider_count === 0', async () => {
+    process.env.SHADOWFAX_ENV = 'staging';
+    process.env.SHADOWFAX_LIVE = '1';
+    process.env.SHADOWFAX_HYPERLOCAL_DEDICATED_STAGING_TOKEN = 'ded_stg_tok_test';
+
+    const client = createShadowfaxClient({
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            serviceable: true,
+            available_rider_count: 0,
+            busy_rider_count: 4,
+            reason: 'All riders busy',
+          }),
+          { status: 200 },
+        ),
+    });
+
+    await assert.rejects(
+      () =>
+        client.checkDedicatedStoreServiceability({
+          store_code: 'IB_PUNE_01',
+          drop_latitude: 18.54,
+          drop_longitude: 73.81,
+          paid: true,
+          order_value: 200,
+        }),
+      (err: any) => err instanceof ShadowfaxApiError && err.code === 'SHADOWFAX_NOT_SERVICEABLE',
+    );
+  });
+
+  it('normalizes ALLOTED, ALLOTTED, and Dedicated Store webhook states without dual-submission fallback', async () => {
+    assert.equal(mapShadowfaxStatusToLifecycle('dedicated_store', 'ALLOTED').canonicalState, 'RIDER_ASSIGNED');
+    assert.equal(mapShadowfaxStatusToLifecycle('dedicated_store', 'ALLOTTED').canonicalState, 'RIDER_ASSIGNED');
+    assert.equal(mapShadowfaxStatusToLifecycle('dedicated_store', 'ARRIVED').canonicalState, 'RIDER_ARRIVED_AT_PICKUP');
+    assert.equal(mapShadowfaxStatusToLifecycle('dedicated_store', 'DISPATCHED').canonicalState, 'PICKED_UP');
+    assert.equal(mapShadowfaxStatusToLifecycle('dedicated_store', 'ARRIVED_CUSTOMER_DOORSTEP').canonicalState, 'RIDER_NEAR_CUSTOMER');
+    assert.equal(mapShadowfaxStatusToLifecycle('dedicated_store', 'CANCELLED_BY_CUSTOMER').canonicalState, 'CANCELLED');
+    assert.equal(mapShadowfaxStatusToLifecycle('dedicated_store', 'RETURNED_TO_SELLER').canonicalState, 'RETURNED_TO_SELLER');
+    assert.equal(mapShadowfaxStatusToLifecycle('dedicated_store', 'UNDELIVERED').canonicalState, 'BOOKING_FAILED');
+    assert.equal(mapShadowfaxStatusToLifecycle('dedicated_store', 'UNASSIGNED').canonicalState, 'BOOKING_FAILED');
+
+    process.env.SHADOWFAX_ENV = 'staging';
+    process.env.SHADOWFAX_LIVE = '1';
+    process.env.SHADOWFAX_HYPERLOCAL_DEDICATED_STAGING_TOKEN = 'ded_stg_tok_test';
+    process.env.SHADOWFAX_HYPERLOCAL_CLIENT_CODE = 'bhojan_hl';
+
+    const { db, colMap } = createMockFirestore({
+      tenants: {
+        t_ds: { name: 'Inti Bojanam Pune', phone: '9999999999', location: { lat: 18.52, lng: 73.85, city: 'Pune' } },
+      },
+      orders: {
+        ord_ds: {
+          tenantId: 't_ds',
+          status: 'READY_FOR_PICKUP',
+          isCOD: false,
+          paymentStatus: 'paid',
+          totalAmount: 350,
+          customerName: 'Kiran',
+          phone: '8888888888',
+          address: 'Kothrud',
+          deliveryAddress: { lat: 18.51, lng: 73.82, city: 'Pune' },
+          items: [{ id: 'm1', name: 'Pulihora', price: 350, quantity: 1 }],
+        },
+        ord_unreg: {
+          tenantId: 't_unreg',
+          status: 'READY_FOR_PICKUP',
+          isCOD: false,
+          paymentStatus: 'paid',
+          totalAmount: 200,
+          phone: '8888888888',
+          deliveryAddress: { lat: 18.51, lng: 73.82 },
+        },
+      },
+    });
+
+    await upsertShadowfaxStoreMapping(db, fieldValue, {
+      tenantId: 't_ds',
+      shadowfaxStoreCode: 'IB_PUNE_01',
+      environment: 'staging',
+      integrationMode: 'dedicated_store',
+      registrationStatus: 'registered',
+      enabled: true,
+    });
+
+    const mapping = await getShadowfaxStoreMapping(db, 't_ds');
+    assert.equal(mapping?.shadowfaxStoreCode, 'IB_PUNE_01');
+    assert.equal((await resolveShadowfaxHyperlocalModeForTenant(db, 't_ds')).mode, 'dedicated_store');
+    assert.equal(colMap(SHADOWFAX_STORE_REGISTRY_COLLECTION).size, 1);
+
+    // Incomplete dedicated_store mapping fails cleanly without falling back to marketplace
+    await upsertShadowfaxStoreMapping(db, fieldValue, {
+      tenantId: 't_unreg',
+      shadowfaxStoreCode: null,
+      environment: 'staging',
+      integrationMode: 'dedicated_store',
+      registrationStatus: 'pending_verification',
+      enabled: false,
+    });
+    const unregResolution = await resolveShadowfaxHyperlocalModeForTenant(db, 't_unreg');
+    assert.equal(unregResolution.mode, 'dedicated_store');
+    assert.equal(unregResolution.eligible, false);
+
+    let marketplaceCalls = 0;
+    let dedicatedCalls = 0;
+    const client = createShadowfaxClient({
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.includes('/api/v2/store_serviceability/')) {
+          return new Response(JSON.stringify({ serviceable: true, available_rider_count: 2, delivery_cost: 38 }), { status: 200 });
+        }
+        if (url.includes('/api/v2/stores/orders/')) {
+          dedicatedCalls += 1;
+          return new Response(JSON.stringify({ sfx_order_id: 'SFX_DS_900', delivery_cost: 38 }), { status: 200 });
+        }
+        if (url.includes('/order/create/')) {
+          marketplaceCalls += 1;
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        dispatchShadowfaxHyperlocalIdempotent(db, fieldValue, {
+          tenantId: 't_unreg',
+          orderId: 'ord_unreg',
+          clientOverride: client,
+        }),
+      (err: any) => err.code === 'SHADOWFAX_STORE_NOT_REGISTERED',
+    );
+    assert.equal(marketplaceCalls, 0);
+
+    const res = await dispatchShadowfaxHyperlocalIdempotent(db, fieldValue, {
+      tenantId: 't_ds',
+      orderId: 'ord_ds',
+      clientOverride: client,
+    });
+    const resDup = await dispatchShadowfaxHyperlocalIdempotent(db, fieldValue, {
+      tenantId: 't_ds',
+      orderId: 'ord_ds',
+      clientOverride: client,
+    });
+    assert.equal(res.deduplicated, false);
+    assert.equal(resDup.deduplicated, true);
+    assert.equal(dedicatedCalls, 1);
+    assert.equal(marketplaceCalls, 0);
+    assert.equal(res.attempt.providerProduct, 'dedicated_store');
+    assert.equal(res.attempt.hyperlocalMode, 'dedicated_store');
+    assert.equal(res.attempt.storeCode, 'IB_PUNE_01');
+    assert.equal(res.attempt.availableRiderCount, 2);
+
+    // Dedicated store status + location webhooks & deduplication
+    const dsWh1 = await processShadowfaxStatusWebhook(db, fieldValue, 'dedicated_store', {
+      sfx_order_id: 'SFX_DS_900',
+      status: 'ALLOTED',
+      event_timestamp: '2026-12-26T13:00:00Z',
+    });
+    const dsWh2 = await processShadowfaxStatusWebhook(db, fieldValue, 'dedicated_store', {
+      sfx_order_id: 'SFX_DS_900',
+      status: 'ALLOTED',
+      event_timestamp: '2026-12-26T13:00:00Z',
+    });
+    assert.equal(dsWh1.canonicalState, 'RIDER_ASSIGNED');
+    assert.equal(dsWh1.duplicate, false);
+    assert.equal(dsWh2.duplicate, true);
+
+    const dsLoc1 = await processShadowfaxLocationWebhook(
+      db,
+      fieldValue,
+      { sfx_order_id: 'SFX_DS_900', latitude: 18.51, longitude: 73.82, event_timestamp: '2026-12-26T13:01:00Z' },
+      'dedicated_store',
+    );
+    const dsLoc2 = await processShadowfaxLocationWebhook(
+      db,
+      fieldValue,
+      { sfx_order_id: 'SFX_DS_900', latitude: 18.51, longitude: 73.82, event_timestamp: '2026-12-26T13:01:00Z' },
+      'dedicated_store',
+    );
+    assert.equal(dsLoc1.duplicate, false);
+    assert.equal(dsLoc2.duplicate, true);
+
+    // Production gate still blocks when SHADOWFAX_LIVE != 1
+    process.env.SHADOWFAX_ENV = 'production';
+    process.env.SHADOWFAX_LIVE = '0';
+    const gatedClient = createShadowfaxClient({ fetchFn: async () => new Response('{}', { status: 200 }) });
+    await assert.rejects(
+      () =>
+        gatedClient.placeDedicatedStoreOrder({
+          store_code: 'IB_PUNE_01',
+          pickup_contact_number: '9999999999',
+          order_details: { order_value: 100, paid: true, client_order_id: 'bhojan_gate_ds' },
+          customer_details: { name: 'A', contact_number: '8888888888', address: 'X', city: 'Pune', latitude: 18.5, longitude: 73.8 },
+          product_details: [{ name: 'Meal', price: 100, quantity: 1 }],
+        }),
+      (err: any) => err instanceof ShadowfaxApiError && err.code === 'SHADOWFAX_LIVE_DISABLED',
+    );
   });
 });

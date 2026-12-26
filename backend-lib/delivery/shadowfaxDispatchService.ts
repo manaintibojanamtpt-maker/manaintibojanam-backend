@@ -22,9 +22,11 @@ import {
   resolveShadowfaxRuntimeConfig,
   shadowfaxProductConfigured,
   type ShadowfaxForwardOrderRequest,
+  type ShadowfaxHyperlocalMode,
   type ShadowfaxProduct,
   type ShadowfaxReverseOrderRequest,
 } from './shadowfaxClient.js';
+import { resolveShadowfaxHyperlocalModeForTenant } from './shadowfaxStoreRegistry.js';
 import type { OrderLifecyclePhase } from './deliveryRuntimeEngine.js';
 import { transitionOrderDeliveryLifecycle } from './deliveryLifecycleService.js';
 
@@ -56,6 +58,11 @@ export interface DispatchAttemptRecord {
   readonly orderId: string;
   readonly provider: 'shadowfax';
   readonly providerProduct: ShadowfaxProduct;
+  readonly hyperlocalMode?: ShadowfaxHyperlocalMode | null;
+  readonly storeCode?: string | null;
+  readonly serviceabilityCheckedAt?: string | null;
+  readonly availableRiderCount?: number | null;
+  readonly rainSurgeAmount?: number | null;
   readonly clientOrderId: string;
   readonly providerOrderId: string | null;
   readonly awbNumber: string | null;
@@ -101,7 +108,7 @@ export function buildDispatchAttemptId(
 
 export function buildStableClientOrderId(orderId: string, product: ShadowfaxProduct = 'hyperlocal'): string {
   const clean = orderId.trim().replace(/[^a-zA-Z0-9_-]/g, '');
-  if (product === 'hyperlocal') return `bhojan_${clean}`;
+  if (product === 'hyperlocal' || product === 'dedicated_store') return `bhojan_${clean}`;
   if (product === 'forward') return `bhojan_fwd_${clean}`;
   return `bhojan_rev_${clean}`;
 }
@@ -113,7 +120,7 @@ export function mapShadowfaxStatusToLifecycle(
   const raw = String(rawStatus || '').trim();
   const upper = raw.toUpperCase().replace(/[\s-]+/g, '_');
 
-  if (product === 'hyperlocal') {
+  if (product === 'hyperlocal' || product === 'dedicated_store') {
     if (['CREATED', 'ACCEPTED', 'CONFIRMED', 'PENDING'].includes(upper)) {
       return {
         canonicalState: 'DELIVERY_REQUESTED',
@@ -122,7 +129,7 @@ export function mapShadowfaxStatusToLifecycle(
         rawProviderStatus: raw || 'CREATED',
       };
     }
-    if (['ALLOTTED', 'RIDER_ASSIGNED', 'ASSIGNED', 'DRIVER_ASSIGNED'].includes(upper)) {
+    if (['ALLOTTED', 'ALLOTED', 'RIDER_ASSIGNED', 'ASSIGNED', 'DRIVER_ASSIGNED'].includes(upper)) {
       return {
         canonicalState: 'RIDER_ASSIGNED',
         orderLifecyclePhase: 'DISPATCHED',
@@ -154,7 +161,7 @@ export function mapShadowfaxStatusToLifecycle(
         rawProviderStatus: raw || 'IN_TRANSIT',
       };
     }
-    if (['REACHED_DROP', 'NEAR_CUSTOMER', 'RIDER_NEAR_CUSTOMER', 'CUSTOMER_DOORSTEP'].includes(upper)) {
+    if (['REACHED_DROP', 'NEAR_CUSTOMER', 'RIDER_NEAR_CUSTOMER', 'CUSTOMER_DOORSTEP', 'ARRIVED_CUSTOMER_DOORSTEP'].includes(upper)) {
       return {
         canonicalState: 'RIDER_NEAR_CUSTOMER',
         orderLifecyclePhase: 'DISPATCHED',
@@ -178,7 +185,7 @@ export function mapShadowfaxStatusToLifecycle(
         rawProviderStatus: raw || 'RETURNED_TO_SELLER',
       };
     }
-    if (['CANCELLED', 'CANCELED'].includes(upper)) {
+    if (['CANCELLED', 'CANCELED', 'CANCELLED_BY_CUSTOMER'].includes(upper)) {
       return {
         canonicalState: 'CANCELLED',
         orderLifecyclePhase: 'CANCELLED',
@@ -186,7 +193,7 @@ export function mapShadowfaxStatusToLifecycle(
         rawProviderStatus: raw || 'CANCELLED',
       };
     }
-    if (['FAILED', 'BOOKING_FAILED', 'REJECTED'].includes(upper)) {
+    if (['FAILED', 'BOOKING_FAILED', 'REJECTED', 'UNDELIVERED', 'UNASSIGNED'].includes(upper)) {
       return {
         canonicalState: 'BOOKING_FAILED',
         orderLifecyclePhase: 'READY_FOR_PICKUP',
@@ -279,6 +286,7 @@ export async function dispatchShadowfaxHyperlocalIdempotent(
   params: {
     readonly tenantId: string;
     readonly orderId: string;
+    readonly outletId?: string;
     readonly clientOverride?: ReturnType<typeof createShadowfaxClient>;
   },
 ): Promise<{
@@ -290,9 +298,20 @@ export async function dispatchShadowfaxHyperlocalIdempotent(
   const attemptRef = db.collection(DISPATCH_ATTEMPTS_COLLECTION).doc(attemptId);
   const clientOrderId = buildStableClientOrderId(params.orderId, 'hyperlocal');
   const nowIso = new Date().toISOString();
+  const config = resolveShadowfaxRuntimeConfig();
+  const resolvedHybrid = await resolveShadowfaxHyperlocalModeForTenant(
+    db,
+    params.tenantId,
+    params.outletId ?? 'default',
+    config,
+  );
 
   let orderData: Record<string, unknown> = {};
   let existingAttempt: DispatchAttemptRecord | null = null;
+  let activeProduct: 'hyperlocal' | 'dedicated_store' =
+    resolvedHybrid.mode === 'dedicated_store' ? 'dedicated_store' : 'hyperlocal';
+  let activeMode: ShadowfaxHyperlocalMode = resolvedHybrid.mode;
+  let activeStoreCode: string | null = resolvedHybrid.storeCode;
 
   await db.runTransaction(async (tx) => {
     const orderSnap = await tx.get(orderRef);
@@ -320,6 +339,14 @@ export async function dispatchShadowfaxHyperlocalIdempotent(
     const attemptSnap = await tx.get(attemptRef);
     if (attemptSnap.exists) {
       existingAttempt = attemptSnap.data() as DispatchAttemptRecord;
+      // Preserve the original locked mode/product on retries or pending reconciliation — never switch mid-order.
+      if (existingAttempt.providerProduct === 'dedicated_store' || existingAttempt.providerProduct === 'hyperlocal') {
+        activeProduct = existingAttempt.providerProduct;
+        activeMode = existingAttempt.providerProduct === 'dedicated_store' ? 'dedicated_store' : 'marketplace';
+      }
+      if (existingAttempt.storeCode) {
+        activeStoreCode = existingAttempt.storeCode;
+      }
       if (
         existingAttempt.dispatchStatus === 'BOOKED' ||
         existingAttempt.dispatchStatus === 'PROVIDER_BOOKING_PENDING'
@@ -328,6 +355,9 @@ export async function dispatchShadowfaxHyperlocalIdempotent(
       }
       const nextAttempt: DispatchAttemptRecord = {
         ...existingAttempt,
+        providerProduct: activeProduct,
+        hyperlocalMode: activeMode,
+        storeCode: activeStoreCode,
         dispatchStatus: 'PROVIDER_BOOKING_PENDING',
         attemptNumber: existingAttempt.attemptNumber + 1,
         lastErrorCode: null,
@@ -342,7 +372,12 @@ export async function dispatchShadowfaxHyperlocalIdempotent(
       tenantId: params.tenantId,
       orderId: params.orderId,
       provider: 'shadowfax',
-      providerProduct: 'hyperlocal',
+      providerProduct: activeProduct,
+      hyperlocalMode: activeMode,
+      storeCode: activeStoreCode,
+      serviceabilityCheckedAt: null,
+      availableRiderCount: null,
+      rainSurgeAmount: null,
       clientOrderId,
       providerOrderId: null,
       awbNumber: null,
@@ -362,11 +397,14 @@ export async function dispatchShadowfaxHyperlocalIdempotent(
     const existing = existingAttempt as DispatchAttemptRecord;
     // If previous attempt timed out in PROVIDER_BOOKING_PENDING with an sfxOrderId, reconcile instead of rebooking.
     if (existing.dispatchStatus === 'PROVIDER_BOOKING_PENDING' && existing.sfxOrderId) {
-      const client = params.clientOverride ?? createShadowfaxClient();
+      const client = params.clientOverride ?? createShadowfaxClient({ config });
       try {
-        const statusRes = await client.getHyperlocalOrderStatus(existing.sfxOrderId);
+        const statusRes =
+          existing.providerProduct === 'dedicated_store'
+            ? await client.getDedicatedStoreOrderStatus(existing.sfxOrderId)
+            : await client.getHyperlocalOrderStatus(existing.sfxOrderId);
         const providerStatus = String(statusRes.status ?? '');
-        const mapped = mapShadowfaxStatusToLifecycle('hyperlocal', providerStatus);
+        const mapped = mapShadowfaxStatusToLifecycle(existing.providerProduct, providerStatus);
         const reconciled: DispatchAttemptRecord = {
           ...existing,
           dispatchStatus: 'BOOKED',
@@ -391,15 +429,54 @@ export async function dispatchShadowfaxHyperlocalIdempotent(
   const pickupLng = Number(tenantLoc.lng ?? tenantData.lng);
   const dropLat = Number(deliveryAddr.lat ?? orderData.lat);
   const dropLng = Number(deliveryAddr.lng ?? orderData.lng);
-  const config = resolveShadowfaxRuntimeConfig();
   const client = params.clientOverride ?? createShadowfaxClient({ config });
 
-  if (!shadowfaxProductConfigured('hyperlocal', config) || !config.clientCode) {
+  if (activeProduct === 'dedicated_store' && (!resolvedHybrid.eligible || !activeStoreCode)) {
     const failed: DispatchAttemptRecord = {
       tenantId: params.tenantId,
       orderId: params.orderId,
       provider: 'shadowfax',
-      providerProduct: 'hyperlocal',
+      providerProduct: 'dedicated_store',
+      hyperlocalMode: 'dedicated_store',
+      storeCode: activeStoreCode,
+      serviceabilityCheckedAt: null,
+      availableRiderCount: null,
+      rainSurgeAmount: null,
+      clientOrderId,
+      providerOrderId: null,
+      awbNumber: null,
+      sfxOrderId: null,
+      dispatchStatus: 'BOOKING_FAILED',
+      attemptNumber: 1,
+      trackingUrl: null,
+      deliveryCost: null,
+      lastErrorCode: 'SHADOWFAX_STORE_NOT_REGISTERED',
+      createdAt: nowIso,
+      updatedAt: new Date().toISOString(),
+    };
+    await attemptRef.set(failed, { merge: true });
+    throw Object.assign(
+      new Error(`Shadowfax Dedicated Store mapping is not active (${resolvedHybrid.reason}).`),
+      { statusCode: 409, code: 'SHADOWFAX_STORE_NOT_REGISTERED' },
+    );
+  }
+
+  const credentialsConfigured =
+    activeProduct === 'dedicated_store'
+      ? shadowfaxProductConfigured('dedicated_store', config)
+      : shadowfaxProductConfigured('hyperlocal', config) && Boolean(config.clientCode);
+
+  if (!credentialsConfigured) {
+    const failed: DispatchAttemptRecord = {
+      tenantId: params.tenantId,
+      orderId: params.orderId,
+      provider: 'shadowfax',
+      providerProduct: activeProduct,
+      hyperlocalMode: activeMode,
+      storeCode: activeStoreCode,
+      serviceabilityCheckedAt: null,
+      availableRiderCount: null,
+      rainSurgeAmount: null,
       clientOrderId,
       providerOrderId: null,
       awbNumber: null,
@@ -413,26 +490,22 @@ export async function dispatchShadowfaxHyperlocalIdempotent(
       updatedAt: new Date().toISOString(),
     };
     await attemptRef.set(failed, { merge: true });
-    throw Object.assign(new Error('Shadowfax Hyperlocal platform credentials are not configured.'), {
-      statusCode: 503,
-      code: 'SHADOWFAX_NOT_CONFIGURED',
-    });
+    throw Object.assign(
+      new Error(
+        activeProduct === 'dedicated_store'
+          ? 'Shadowfax Dedicated Store token is not configured.'
+          : 'Shadowfax Hyperlocal platform credentials are not configured.',
+      ),
+      {
+        statusCode: 503,
+        code: 'SHADOWFAX_NOT_CONFIGURED',
+      },
+    );
   }
 
   try {
     const orderTotal = Math.max(1, Number(orderData.totalAmount ?? orderData.total ?? 1));
     const isCod = Boolean(orderData.isCOD) || String(orderData.paymentMethod || '').toLowerCase() === 'cod';
-    await client.checkHyperlocalServiceability({
-      pickup_latitude: pickupLat,
-      pickup_longitude: pickupLng,
-      drop_latitude: dropLat,
-      drop_longitude: dropLng,
-      paid: !isCod,
-      order_value: orderTotal,
-      COID: clientOrderId,
-      stage_of_check: 'post_order',
-    });
-
     const rawItems = Array.isArray(orderData.items) ? orderData.items : [];
     const orderItems = (rawItems.length > 0
       ? rawItems
@@ -447,39 +520,108 @@ export async function dispatchShadowfaxHyperlocalIdempotent(
     const pickupPhone = String((tenantData.contact as any)?.phone || tenantData.phone || '').replace(/\D/g, '').slice(-10);
     const customerPhone = String(orderData.phone || orderData.customerPhone || '').replace(/\D/g, '').slice(-10);
 
-    const booked = await client.placeHyperlocalOrder({
-      client_code: config.clientCode,
-      order_details: {
-        order_value: orderTotal,
+    let booked: {
+      readonly sfxOrderId: string;
+      readonly trackUrl?: string;
+      readonly deliveryCost?: number;
+      readonly providerStatus?: string;
+    };
+    let serviceabilityCheckedAt: string | null = null;
+    let availableRiderCount: number | null = null;
+    let rainSurgeAmount: number | null = null;
+
+    if (activeProduct === 'dedicated_store') {
+      const serviceability = await client.checkDedicatedStoreServiceability({
+        store_code: activeStoreCode!,
+        drop_latitude: dropLat,
+        drop_longitude: dropLng,
         paid: !isCod,
-        client_order_id: clientOrderId,
-        ...(orderData.instructions ? { delivery_instruction: String(orderData.instructions) } : {}),
-      },
-      pickup_details: {
-        name: String(tenantData.name || 'Kitchen'),
-        contact_number: pickupPhone,
-        address: String(tenantLoc.address || tenantData.address || ''),
-        city: String(tenantLoc.city || ''),
-        latitude: pickupLat,
-        longitude: pickupLng,
-      },
-      drop_details: {
-        name: String(orderData.customerName || 'Customer'),
-        contact_number: customerPhone,
-        address: String(orderData.address || deliveryAddr.addressLine1 || ''),
-        city: String(deliveryAddr.city || ''),
-        latitude: dropLat,
-        longitude: dropLng,
-      },
-      order_items: orderItems,
-    });
+        order_value: orderTotal,
+      });
+      serviceabilityCheckedAt = new Date().toISOString();
+      availableRiderCount = serviceability.availableRiderCount;
+      rainSurgeAmount = serviceability.rainSurgeAmount ?? null;
+
+      booked = await client.placeDedicatedStoreOrder({
+        store_code: activeStoreCode!,
+        pickup_contact_number: pickupPhone,
+        order_details: {
+          order_value: orderTotal,
+          paid: !isCod,
+          client_order_id: clientOrderId,
+          ...(orderData.instructions ? { delivery_instruction: String(orderData.instructions) } : {}),
+          ...(isCod ? { cod_amount: orderTotal } : {}),
+        },
+        customer_details: {
+          name: String(orderData.customerName || 'Customer'),
+          contact_number: customerPhone,
+          address: String(orderData.address || deliveryAddr.addressLine1 || ''),
+          city: String(deliveryAddr.city || ''),
+          latitude: dropLat,
+          longitude: dropLng,
+        },
+        product_details: orderItems.map((item) => ({
+          name: item.name,
+          price: item.price,
+          quantity: item.quantity,
+          sku_id: item.id,
+        })),
+      });
+      if (!booked.deliveryCost && serviceability.deliveryCost !== undefined) {
+        booked = { ...booked, deliveryCost: serviceability.deliveryCost };
+      }
+    } else {
+      await client.checkHyperlocalServiceability({
+        pickup_latitude: pickupLat,
+        pickup_longitude: pickupLng,
+        drop_latitude: dropLat,
+        drop_longitude: dropLng,
+        paid: !isCod,
+        order_value: orderTotal,
+        COID: clientOrderId,
+        stage_of_check: 'post_order',
+      });
+      serviceabilityCheckedAt = new Date().toISOString();
+
+      booked = await client.placeHyperlocalOrder({
+        client_code: config.clientCode!,
+        order_details: {
+          order_value: orderTotal,
+          paid: !isCod,
+          client_order_id: clientOrderId,
+          ...(orderData.instructions ? { delivery_instruction: String(orderData.instructions) } : {}),
+        },
+        pickup_details: {
+          name: String(tenantData.name || 'Kitchen'),
+          contact_number: pickupPhone,
+          address: String(tenantLoc.address || tenantData.address || ''),
+          city: String(tenantLoc.city || ''),
+          latitude: pickupLat,
+          longitude: pickupLng,
+        },
+        drop_details: {
+          name: String(orderData.customerName || 'Customer'),
+          contact_number: customerPhone,
+          address: String(orderData.address || deliveryAddr.addressLine1 || ''),
+          city: String(deliveryAddr.city || ''),
+          latitude: dropLat,
+          longitude: dropLng,
+        },
+        order_items: orderItems,
+      });
+    }
 
     const updatedAt = new Date().toISOString();
     const attempt: DispatchAttemptRecord = {
       tenantId: params.tenantId,
       orderId: params.orderId,
       provider: 'shadowfax',
-      providerProduct: 'hyperlocal',
+      providerProduct: activeProduct,
+      hyperlocalMode: activeMode,
+      storeCode: activeStoreCode,
+      serviceabilityCheckedAt,
+      availableRiderCount,
+      rainSurgeAmount,
       clientOrderId,
       providerOrderId: booked.sfxOrderId,
       awbNumber: booked.sfxOrderId,
@@ -501,7 +643,9 @@ export async function dispatchShadowfaxHyperlocalIdempotent(
         courierTripId: booked.sfxOrderId,
         shadowfaxOrderId: booked.sfxOrderId,
         shadowfaxClientOrderId: clientOrderId,
-        shadowfaxProduct: 'hyperlocal',
+        shadowfaxProduct: activeProduct,
+        shadowfaxHyperlocalMode: activeMode,
+        ...(activeStoreCode ? { shadowfaxStoreCode: activeStoreCode } : {}),
         shadowfaxStatus: 'DELIVERY_REQUESTED',
         trackingUrl: booked.trackUrl ?? orderData.trackingUrl ?? null,
         providerDeliveryCostInr: booked.deliveryCost ?? null,
@@ -514,13 +658,16 @@ export async function dispatchShadowfaxHyperlocalIdempotent(
     await recordDeliveryEvent(db, fieldValue, {
       tenantId: params.tenantId,
       orderId: params.orderId,
-      product: 'hyperlocal',
+      product: activeProduct,
       eventType: 'SHADOWFAX_BOOKED',
       canonicalState: 'DELIVERY_REQUESTED',
       rawProviderStatus: booked.providerStatus ?? 'CREATED',
       providerOrderId: booked.sfxOrderId,
       metadata: {
         clientOrderId,
+        hyperlocalMode: activeMode,
+        storeCode: activeStoreCode,
+        availableRiderCount,
         deliveryCostInr: booked.deliveryCost ?? null,
       },
     });
@@ -542,10 +689,10 @@ export async function dispatchShadowfaxHyperlocalIdempotent(
     await recordDeliveryEvent(db, fieldValue, {
       tenantId: params.tenantId,
       orderId: params.orderId,
-      product: 'hyperlocal',
+      product: activeProduct,
       eventType: 'SHADOWFAX_BOOKING_ERROR',
       canonicalState: isTimeoutOrAmbiguous ? 'PROVIDER_BOOKING_PENDING' : 'BOOKING_FAILED',
-      metadata: { errorCode: errCode },
+      metadata: { errorCode: errCode, hyperlocalMode: activeMode, storeCode: activeStoreCode },
     });
     throw error;
   }
@@ -793,6 +940,7 @@ export async function processShadowfaxLocationWebhook(
   db: Firestore,
   fieldValue: typeof FieldValue,
   payload: Record<string, unknown>,
+  product: ShadowfaxProduct = 'hyperlocal',
 ): Promise<{ processed: boolean; duplicate?: boolean; orderId?: string }> {
   const sfxOrderId = String(payload.sfx_order_id ?? payload.order_id ?? '').trim() || undefined;
   const clientOrderId = String(payload.client_order_id ?? '').trim() || undefined;
@@ -821,7 +969,7 @@ export async function processShadowfaxLocationWebhook(
     if (existing.exists) return true;
     tx.create(dedupRef, {
       provider: 'shadowfax',
-      product: 'hyperlocal',
+      product,
       kind: 'rider_location',
       orderId: orderDoc.id,
       tenantId,

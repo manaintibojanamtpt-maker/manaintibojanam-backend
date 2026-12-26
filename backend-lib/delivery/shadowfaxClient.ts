@@ -6,11 +6,13 @@
  */
 import { timingSafeEqual } from 'node:crypto';
 
-export type ShadowfaxProduct = 'hyperlocal' | 'forward' | 'reverse';
+export type ShadowfaxProduct = 'hyperlocal' | 'dedicated_store' | 'forward' | 'reverse';
+export type ShadowfaxHyperlocalMode = 'marketplace' | 'dedicated_store';
 export type ShadowfaxEnvironment = 'staging' | 'production';
 
 export interface ShadowfaxRuntimeConfig {
   readonly environment: ShadowfaxEnvironment;
+  readonly hyperlocalMode: ShadowfaxHyperlocalMode;
   readonly hyperlocalBaseUrl: string;
   readonly logisticsBaseUrl: string;
   readonly clientCode?: string;
@@ -78,6 +80,57 @@ export interface HyperlocalOrderRequest {
   readonly pickup_details: Record<string, unknown>;
   readonly drop_details: Record<string, unknown>;
   readonly order_items: readonly Record<string, unknown>[];
+}
+
+export interface DedicatedStoreServiceabilityRequest {
+  readonly store_code: string;
+  readonly paid: boolean;
+  readonly order_value: number;
+  readonly COID?: string;
+  readonly stage_of_check?: 'pre_order' | 'post_order';
+  readonly drop_latitude: number;
+  readonly drop_longitude: number;
+  readonly is_nearest_rider_details_required?: boolean;
+  readonly rain_flag?: boolean;
+}
+
+export interface DedicatedStoreServiceabilityResult {
+  readonly serviceable: boolean;
+  readonly availableRiderCount: number;
+  readonly busyRiderCount: number;
+  readonly deliveryCost: number | null;
+  readonly pickupRainModeFlag: boolean;
+  readonly dropRainModeFlag: boolean;
+  readonly rainSurgeAmount: number;
+  readonly reason: string | null;
+  readonly checkedAt: string;
+  readonly raw: Record<string, unknown>;
+}
+
+export interface DedicatedStoreOrderRequest {
+  readonly store_code: string;
+  readonly pickup_contact_number: string;
+  readonly order_details: {
+    readonly order_value: number;
+    readonly paid: boolean;
+    readonly client_order_id: string;
+    readonly [key: string]: unknown;
+  };
+  readonly customer_details: {
+    readonly name: string;
+    readonly contact_number: string;
+    readonly address: string;
+    readonly latitude: number;
+    readonly longitude: number;
+    readonly [key: string]: unknown;
+  };
+  readonly product_details: readonly {
+    readonly sku_id?: string;
+    readonly name: string;
+    readonly price: number;
+    readonly quantity: number;
+    readonly weight?: number;
+  }[];
 }
 
 export interface ShadowfaxAwbResult {
@@ -149,8 +202,16 @@ function readString(env: NodeJS.ProcessEnv, key: string): string | undefined {
 export function resolveShadowfaxRuntimeConfig(env: NodeJS.ProcessEnv = process.env): ShadowfaxRuntimeConfig {
   const environment: ShadowfaxEnvironment =
     readString(env, 'SHADOWFAX_ENV')?.toLowerCase() === 'production' ? 'production' : 'staging';
+  const rawMode = readString(env, 'SHADOWFAX_HYPERLOCAL_MODE')?.toLowerCase();
+  const hyperlocalMode: ShadowfaxHyperlocalMode =
+    rawMode === 'dedicated_store' ? 'dedicated_store' : 'marketplace';
+  const dedicatedToken =
+    environment === 'production'
+      ? readString(env, 'SHADOWFAX_HYPERLOCAL_DEDICATED_TOKEN')
+      : readString(env, 'SHADOWFAX_HYPERLOCAL_DEDICATED_STAGING_TOKEN');
   return {
     environment,
+    hyperlocalMode,
     hyperlocalBaseUrl: environment === 'production'
       ? 'https://api.shadowfax.in'
       : 'https://hlbackend.staging.shadowfax.in',
@@ -165,6 +226,9 @@ export function resolveShadowfaxRuntimeConfig(env: NodeJS.ProcessEnv = process.e
         token: readString(env, 'SHADOWFAX_HYPERLOCAL_TOKEN'),
         clientId: readString(env, 'SHADOWFAX_HYPERLOCAL_CLIENT_ID'),
         clientSecret: readString(env, 'SHADOWFAX_HYPERLOCAL_CLIENT_SECRET'),
+      },
+      dedicated_store: {
+        token: dedicatedToken,
       },
       forward: {
         token: readString(env, 'SHADOWFAX_FORWARD_TOKEN'),
@@ -185,6 +249,10 @@ export function shadowfaxProductConfigured(
   config: ShadowfaxRuntimeConfig = resolveShadowfaxRuntimeConfig(),
 ): boolean {
   const credentials = config.credentials[product];
+  if (product === 'dedicated_store') {
+    // Dedicated Store uses Token auth only (OAuth2 is not supported).
+    return Boolean(credentials.token);
+  }
   return Boolean(
     (product !== 'hyperlocal' || config.clientCode) &&
     (credentials.token || (credentials.clientId && credentials.clientSecret)),
@@ -249,7 +317,7 @@ export class ShadowfaxClient {
       configured: boolean;
       authMode: 'token' | 'oauth' | 'missing';
     }>;
-    for (const product of ['hyperlocal', 'forward', 'reverse'] as const) {
+    for (const product of ['hyperlocal', 'dedicated_store', 'forward', 'reverse'] as const) {
       const credentials = this.config.credentials[product];
       const authMode = credentials.token
         ? 'token'
@@ -264,12 +332,23 @@ export class ShadowfaxClient {
   }
 
   private baseUrl(product: ShadowfaxProduct): string {
-    return product === 'hyperlocal' ? this.config.hyperlocalBaseUrl : this.config.logisticsBaseUrl;
+    return product === 'hyperlocal' || product === 'dedicated_store'
+      ? this.config.hyperlocalBaseUrl
+      : this.config.logisticsBaseUrl;
   }
 
   private async authorization(product: ShadowfaxProduct): Promise<string> {
     const credentials = this.config.credentials[product];
     if (credentials.token) return 'Token ' + credentials.token;
+    if (product === 'dedicated_store') {
+      throw new ShadowfaxApiError({
+        message: 'Shadowfax Dedicated Store token is not configured on the platform (OAuth2 is not supported).',
+        statusCode: 503,
+        code: 'SHADOWFAX_NOT_CONFIGURED',
+        product,
+        retryable: false,
+      });
+    }
     if (!credentials.clientId || !credentials.clientSecret) {
       throw new ShadowfaxApiError({
         message: 'Shadowfax ' + product + ' credentials are not configured on the platform.',
@@ -525,6 +604,144 @@ export class ShadowfaxClient {
     return this.request('hyperlocal', 'api/v2/orders/' + encodeURIComponent(sfxOrderId) + '/status/');
   }
 
+  async checkDedicatedStoreServiceability(
+    input: DedicatedStoreServiceabilityRequest,
+  ): Promise<DedicatedStoreServiceabilityResult> {
+    const storeCode = String(input.store_code || '').trim();
+    if (!storeCode) {
+      throw new ShadowfaxApiError({
+        message: 'Shadowfax store_code is required for Dedicated Store serviceability.',
+        statusCode: 400,
+        code: 'SHADOWFAX_INVALID_STORE_CODE',
+        product: 'dedicated_store',
+        retryable: false,
+      });
+    }
+    validateCoordinate(input.drop_latitude, 'drop_latitude');
+    validateCoordinate(input.drop_longitude, 'drop_longitude');
+    if (!Number.isFinite(input.order_value) || input.order_value <= 0) {
+      throw new ShadowfaxApiError({
+        message: 'A positive order value is required for Dedicated Store serviceability.',
+        statusCode: 400,
+        code: 'SHADOWFAX_INVALID_ORDER_VALUE',
+        product: 'dedicated_store',
+        retryable: false,
+      });
+    }
+
+    const payload = await this.request<Record<string, unknown>>(
+      'dedicated_store',
+      'api/v2/store_serviceability/',
+      {
+        method: 'PUT',
+        body: {
+          ...input,
+          store_code: storeCode,
+          is_nearest_rider_details_required: input.is_nearest_rider_details_required ?? true,
+        },
+      },
+    );
+
+    const data = asRecord(payload.data);
+    const source = Object.keys(data).length > 0 ? data : payload;
+    const availableRiderCount = Number(source.available_rider_count ?? 0);
+    const busyRiderCount = Number(source.busy_rider_count ?? 0);
+    const rawCost = source.delivery_cost;
+    const deliveryCost = typeof rawCost === 'number' && Number.isFinite(rawCost) ? rawCost : null;
+    const pickupRainModeFlag = Boolean(source.pickup_rain_mode_flag);
+    const dropRainModeFlag = Boolean(source.drop_rain_mode_flag);
+    const rainSurgeAmount = Number(source.rain_surge_amount ?? 0);
+    const reason = typeof source.reason === 'string' && source.reason.trim() ? source.reason.trim() : null;
+    const serviceable = source.serviceable !== false && Number.isFinite(availableRiderCount) && availableRiderCount > 0;
+
+    const result: DedicatedStoreServiceabilityResult = {
+      serviceable,
+      availableRiderCount: Number.isFinite(availableRiderCount) ? availableRiderCount : 0,
+      busyRiderCount: Number.isFinite(busyRiderCount) ? busyRiderCount : 0,
+      deliveryCost,
+      pickupRainModeFlag,
+      dropRainModeFlag,
+      rainSurgeAmount: Number.isFinite(rainSurgeAmount) ? rainSurgeAmount : 0,
+      reason,
+      checkedAt: new Date().toISOString(),
+      raw: payload,
+    };
+
+    if (!result.serviceable) {
+      throw new ShadowfaxApiError({
+        message: result.reason || 'Shadowfax Dedicated Store has zero available riders for this delivery.',
+        statusCode: 422,
+        code: 'SHADOWFAX_NOT_SERVICEABLE',
+        product: 'dedicated_store',
+        retryable: false,
+        providerMessage: result.reason ?? providerMessage(payload),
+      });
+    }
+    return result;
+  }
+
+  async placeDedicatedStoreOrder(input: DedicatedStoreOrderRequest): Promise<{
+    sfxOrderId: string;
+    trackUrl?: string;
+    deliveryCost?: number;
+    providerStatus?: string;
+    clientOrderId: string;
+    storeCode: string;
+    raw: Record<string, unknown>;
+  }> {
+    const storeCode = String(input.store_code || '').trim();
+    if (!storeCode || !input.order_details?.client_order_id || !input.pickup_contact_number) {
+      throw new ShadowfaxApiError({
+        message: 'Dedicated Store order requires store_code, pickup_contact_number, and client_order_id.',
+        statusCode: 400,
+        code: 'SHADOWFAX_INVALID_ORDER',
+        product: 'dedicated_store',
+        retryable: false,
+      });
+    }
+    validateCoordinate(input.customer_details.latitude, 'drop_latitude');
+    validateCoordinate(input.customer_details.longitude, 'drop_longitude');
+
+    const payload = await this.request<Record<string, unknown>>(
+      'dedicated_store',
+      'api/v2/stores/orders/',
+      { method: 'POST', body: { ...input, store_code: storeCode }, mutation: true },
+    );
+    const data = asRecord(payload.data);
+    const sfxOrderId = String(data.sfx_order_id ?? payload.sfx_order_id ?? '').trim();
+    const statusMessage = String(payload.message ?? '').toLowerCase();
+    if (!sfxOrderId || (statusMessage && statusMessage !== 'success')) {
+      throw new ShadowfaxApiError({
+        message: 'Shadowfax Dedicated Store did not accept the order.',
+        statusCode: 422,
+        code: 'SHADOWFAX_ORDER_REJECTED',
+        product: 'dedicated_store',
+        retryable: false,
+        providerMessage: providerMessage(payload),
+      });
+    }
+    const trackUrlRaw = data.track_url ?? payload.track_url;
+    const trackUrl = typeof trackUrlRaw === 'string' && trackUrlRaw.trim() ? trackUrlRaw.trim() : undefined;
+    const rawCost = data.delivery_cost ?? payload.delivery_cost;
+    const deliveryCost = typeof rawCost === 'number' && Number.isFinite(rawCost) ? rawCost : undefined;
+    const rawStatus = data.status ?? payload.status;
+    const providerStatus = typeof rawStatus === 'string' && rawStatus.trim() ? rawStatus.trim() : undefined;
+    return {
+      sfxOrderId,
+      trackUrl,
+      deliveryCost,
+      providerStatus,
+      clientOrderId: input.order_details.client_order_id,
+      storeCode,
+      raw: payload,
+    };
+  }
+
+  async getDedicatedStoreOrderStatus(sfxOrderId: string): Promise<Record<string, unknown>> {
+    if (!sfxOrderId.trim()) throw new Error('sfxOrderId is required');
+    return this.request('dedicated_store', 'api/v2/orders/' + encodeURIComponent(sfxOrderId) + '/status/');
+  }
+
   async checkPincodeServiceability(
     product: 'forward' | 'reverse',
     input: ShadowfaxPincodeServiceabilityRequest,
@@ -691,7 +908,7 @@ export function verifyShadowfaxWebhookAuthorization(
   candidate: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  const key = product === 'hyperlocal'
+  const key = product === 'hyperlocal' || product === 'dedicated_store'
     ? 'SHADOWFAX_HYPERLOCAL_WEBHOOK_AUTHORIZATION'
     : product === 'forward'
       ? 'SHADOWFAX_FORWARD_WEBHOOK_AUTHORIZATION'

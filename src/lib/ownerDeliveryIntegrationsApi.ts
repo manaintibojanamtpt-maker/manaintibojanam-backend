@@ -180,3 +180,25 @@ export async function orchestrateOwnerDispatch(
     body,
   );
 }
+
+export interface ShadowfaxOwnerStatus {
+  success: boolean;
+  tenantId: string;
+  outletId: string;
+  hyperlocalMode: 'marketplace' | 'dedicated_store';
+  storeCode: string | null;
+  eligible: boolean;
+  reason: string;
+  storeRegistrationStatus: 'UNREGISTERED' | 'STAGING' | 'ACTIVE' | 'SUSPENDED';
+  environment: 'staging' | 'production';
+  liveEnabled: boolean;
+  dedicatedStoreConfigured: boolean;
+  marketplaceConfigured: boolean;
+}
+
+export async function fetchShadowfaxOwnerStatus(tenantId: string) {
+  return ownerApiRequest<ShadowfaxOwnerStatus>(
+    'GET',
+    `/api/owner/delivery/shadowfax/status/${encodeURIComponent(tenantId)}`,
+  );
+}

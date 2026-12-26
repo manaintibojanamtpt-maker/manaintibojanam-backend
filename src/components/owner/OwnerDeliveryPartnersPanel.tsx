@@ -3,6 +3,7 @@ import { ExternalLink, Link2, Loader2, PlugZap, RefreshCw, ShieldCheck, Unplug }
 import toast from 'react-hot-toast';
 import {
   completeDeliveryConnection,
+  fetchShadowfaxOwnerStatus,
   fetchTenantDeliveryIntegrations,
   revokeDeliveryConnection,
   startDeliveryConnection,
@@ -10,6 +11,7 @@ import {
   type DeliveryProviderCapabilityRow,
   type DeliveryProviderConnectionPublic,
   type DeliveryProviderId,
+  type ShadowfaxOwnerStatus,
 } from '../../lib/ownerDeliveryIntegrationsApi';
 
 const CAPABILITY_LABELS: Record<string, string> = {
@@ -84,14 +86,19 @@ export function OwnerDeliveryPartnersPanel({ tenantId }: { tenantId: string }) {
   const [busyProvider, setBusyProvider] = useState<DeliveryProviderId | null>(null);
   const [providers, setProviders] = useState<DeliveryProviderCapabilityRow[]>([]);
   const [connections, setConnections] = useState<DeliveryProviderConnectionPublic[]>([]);
+  const [shadowfaxStatus, setShadowfaxStatus] = useState<ShadowfaxOwnerStatus | null>(null);
   const [draftCreds, setDraftCreds] = useState<Record<string, Record<string, string>>>({});
 
   const reload = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await fetchTenantDeliveryIntegrations(tenantId);
+      const [data, sfx] = await Promise.all([
+        fetchTenantDeliveryIntegrations(tenantId),
+        fetchShadowfaxOwnerStatus(tenantId).catch(() => null),
+      ]);
       setProviders(data.providers.filter((p) => p.id !== 'self_pickup'));
       setConnections(data.connections);
+      setShadowfaxStatus(sfx);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to load delivery partners');
     } finally {
@@ -226,6 +233,37 @@ export function OwnerDeliveryPartnersPanel({ tenantId }: { tenantId: string }) {
                 <p className="text-xs text-red-300" role="alert">
                   {conn.errorMessage}
                 </p>
+              ) : null}
+
+              {provider.id === 'shadowfax' && shadowfaxStatus ? (
+                <div className="rounded-lg border border-white/10 bg-black/30 p-3 text-xs text-white/75 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-white">
+                      Integration mode:{' '}
+                      {shadowfaxStatus.hyperlocalMode === 'dedicated_store'
+                        ? 'Dedicated Store'
+                        : 'Marketplace'}
+                    </span>
+                    <span className="rounded-full border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] uppercase tracking-wide text-white/80">
+                      {shadowfaxStatus.environment} ·{' '}
+                      {shadowfaxStatus.liveEnabled ? 'Live enabled' : 'Dry-run / gated'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-white/60">
+                    <span>
+                      Store registration:{' '}
+                      <strong className="text-white/85">
+                        {shadowfaxStatus.storeRegistrationStatus}
+                      </strong>
+                    </span>
+                    {shadowfaxStatus.storeCode ? (
+                      <span>
+                        Store code:{' '}
+                        <strong className="text-white/85">{shadowfaxStatus.storeCode}</strong>
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
               ) : null}
 
               {fieldHelp.length > 0 && status !== 'connected' ? (
