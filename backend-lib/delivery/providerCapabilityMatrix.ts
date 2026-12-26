@@ -3,7 +3,7 @@
  * Secrets never appear here — only public capabilities + merchant onboarding copy.
  */
 
-export type DeliveryProviderId = 'porter' | 'uber_direct' | 'rapido' | 'self_pickup';
+export type DeliveryProviderId = 'porter' | 'uber_direct' | 'rapido' | 'shadowfax' | 'self_pickup';
 
 export type DeliveryConnectionType =
   | 'oauth'
@@ -60,6 +60,41 @@ export interface DeliveryProviderCapabilityRow {
 }
 
 export const DELIVERY_PROVIDER_CAPABILITY_MATRIX: readonly DeliveryProviderCapabilityRow[] = [
+  {
+    id: 'shadowfax',
+    displayName: 'Shadowfax',
+    connectionType: 'hosted_onboarding',
+    maturity: 'production_ready_scaffold',
+    capabilities: ['quote', 'create_dispatch', 'tracking', 'webhook'],
+    docsUrl: 'https://developer.shadowfax.in/docs/api/hyperlocal-marketplace',
+    merchantSetupUrl: 'https://shadowfax360.in/',
+    externalAccessNote:
+      'BhojanOS manages the platform-level Shadowfax credentials. Restaurant owners enable the partner for their kitchen; they must not paste shared platform API tokens here.',
+    merchantSummary:
+      'BhojanOS coordinates Shadowfax Hyperlocal food delivery. Forward Logistics is reserved for parcel shipments, and Reverse Logistics is for eligible customer returns.',
+    requiredCredentialFields: [],
+    credentialFieldHelp: [],
+    onboardingSteps: [
+      {
+        step: 1,
+        title: 'Enable Shadowfax for this kitchen',
+        body: 'Opt in to the BhojanOS-managed Shadowfax delivery network. No API secrets are entered by the restaurant.',
+      },
+      {
+        step: 2,
+        title: 'Check your delivery zone',
+        body: 'BhojanOS checks pickup and drop coordinates with Shadowfax before booking. Serviceability can vary by order and time.',
+      },
+      {
+        step: 3,
+        title: 'Run a staging delivery test',
+        body: 'The BhojanOS operations team validates test booking, callbacks and tracking before enabling production dispatch.',
+      },
+    ],
+    statusBadgeHint: 'Platform-managed credentials; live booking stays disabled until staging, partner approval and IP allowlisting are verified.',
+    liveReadinessNote:
+      'Shadowfax staging and production credentials are separate. Production requires Shadowfax 360 credentials and IP allowlisting. Do not enable live dispatch before the platform release gate passes.',
+  },
   {
     id: 'uber_direct',
     displayName: 'Uber Direct',
