@@ -30,6 +30,19 @@ export interface DeliveryDispatchRequest {
   readonly customerPhone: string;
   readonly orderTotal?: number;
   readonly externalOrderId?: string;
+  /** Server-derived order data used by platform-managed delivery providers. */
+  readonly orderPaid?: boolean;
+  readonly pickupName?: string;
+  readonly pickupPhone?: string;
+  readonly pickupCity?: string;
+  readonly dropoffCity?: string;
+  readonly orderItems?: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly price: number;
+    readonly quantity: number;
+  }[];
+  readonly deliveryInstructions?: string;
 }
 
 export interface DeliveryDispatchResult {
