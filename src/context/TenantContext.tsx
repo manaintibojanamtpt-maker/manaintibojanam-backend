@@ -107,7 +107,7 @@ interface TenantContextType {
 }
 
 function needsTenantResolution(pathname: string): boolean {
-  return pathname.startsWith('/owner') || /^\/k\/[^/]+/.test(pathname);
+  return pathname.startsWith('/owner') || Boolean(parseStorefrontSlug(pathname));
 }
 
 function applyTenantState(
