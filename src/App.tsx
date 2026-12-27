@@ -576,7 +576,6 @@ const AppContent: React.FC = () => {
   const mainRoutes = (
     <Routes>
       <Route path="/" element={<StorefrontRootRoute />} />
-      <Route path="/preview/kova-house" element={<KovaHouseStorefront />} />
       <Route path="/menu" element={<Menu />} />
       <Route path="/orders" element={<ProtectedRoute><MyOrders /></ProtectedRoute>} />
       <Route path="/subscription" element={<SubscriptionPage />} />
@@ -618,6 +617,7 @@ const AppContent: React.FC = () => {
               <Route path="/super-admin/login" element={<BhojanOSSuperAdminLogin />} />
               <Route path="/owner/login" element={<OwnerLogin />} />
               <Route path="/owner/register" element={<OwnerRegister />} />
+              <Route path="/preview/kova-house" element={<KovaHouseStorefront />} />
               <Route path="/onboard" element={<OnboardKitchen />} />
               <Route path="/demo" element={<CinematicHeroDemo />} />
               <Route path="/tabs-demo" element={<AnimatedTabsDemo />} />
