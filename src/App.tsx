@@ -67,6 +67,7 @@ if (import.meta.env.DEV) {
 }
 
 import Home from './pages/Home';
+const KovaHouseStorefront = lazy(() => import('./pages/KovaHouseStorefront'));
 const Menu = lazy(() => import('./pages/Menu'));
 const OnboardingWizard = lazy(() => import('./pages/owner/OnboardingWizard'));
 const OwnerLogin = lazy(() => import('./pages/owner/OwnerLogin'));
@@ -357,8 +358,12 @@ const OwnerRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
 const StorefrontRootRoute: React.FC = () => {
   const location = useLocation();
+  const { tenantSlug } = useTenant();
 
   if (EnvironmentConfig.isTenantStorefrontPath(location.pathname)) {
+    if (tenantSlug === 'kova-house') {
+      return <KovaHouseStorefront />;
+    }
     return <Home />;
   }
 
