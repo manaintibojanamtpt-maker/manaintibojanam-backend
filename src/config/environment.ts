@@ -38,12 +38,12 @@ export const EnvironmentConfig = {
 
   isTenantStorefrontPath(pathname?: string): boolean {
     const path = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '');
-    if (/^\\/k\\/[^/]+(?:\\/|$)/.test(path)) return true;
+    if (/^\/k\/[^/]+(?:\/|$)/.test(path)) return true;
     if (typeof window === 'undefined') return false;
     const hostname = window.location.hostname.toLowerCase();
-    return /^([a-z0-9-]+)\\.bhojanos\\.com$/.test(hostname) &&
+    return /^([a-z0-9-]+)\.bhojanos\.com$/.test(hostname) &&
       !['www', 'api'].includes(hostname.split('.')[0]);
-  },,
+  },
 
   // --- URL Builders ---
 
