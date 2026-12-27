@@ -1,158 +1,89 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, ChevronDown, Gift, Leaf, Menu, Search, ShieldCheck, ShoppingBag, Sparkles, Truck } from 'lucide-react';
+import { ArrowDown, ArrowRight, ChevronDown, Clock3, Gift, Leaf, MapPin, Menu, MessageCircle, Phone, Search, ShieldCheck, ShoppingBag, Star, Truck, X } from 'lucide-react';
 
-type DemoProduct = {
-  id: string;
-  name: string;
-  telugu: string;
-  category: string;
-  description: string;
-  weights: string[];
-};
-
-const DEMO_PRODUCTS: DemoProduct[] = [
-  { id: 'palakova', name: 'Maruteru Palakova', telugu: 'మార్తేరు పాలకోవా', category: 'Signature sweets', description: 'A signature product preview. Ingredients, process and product claims await owner approval.', weights: ['250g', '500g', '1kg'] },
-  { id: 'dry-fruit-kova', name: 'Dry Fruit Kova', telugu: 'డ్రై ఫ్రూట్ కోవా', category: 'Premium collection', description: 'Placeholder catalogue entry. Recipe, allergens and availability are not yet confirmed.', weights: ['250g', '500g', '1kg'] },
-  { id: 'kova-bites', name: 'Kova Bites', telugu: 'కోవా బైట్స్', category: 'Gift boxes', description: 'Placeholder catalogue entry. Final pack sizes and product details require owner approval.', weights: ['250g', '500g', '1kg'] },
+type Product = { id: string; name: string; telugu: string; category: string; description: string; weights: string[]; image: string; tag?: string };
+const PRODUCTS: Product[] = [
+  { id: 'palakova', name: 'Maruteru Palakova', telugu: 'మార్తేరు పాలకోవా', category: 'Signature Kova', description: 'The much-loved, rich and traditional milk sweet from Maruteru.', weights: ['250g', '500g', '1kg'], image: '/images/kova-house/palakova-closeup.webp', tag: 'House favourite' },
+  { id: 'kova-peda', name: 'Kova Peda', telugu: 'కోవా పెడ', category: 'Traditional sweets', description: 'A classic, soft-textured sweet for every celebration.', weights: ['250g', '500g', '1kg'], image: '/images/kova-house/kova-peda.webp' },
+  { id: 'sweet-box', name: 'Traditional Sweet Box', telugu: 'సంప్రదాయ స్వీట్స్', category: 'Gifting', description: 'A thoughtful assortment for family, friends and festive moments.', weights: ['500g', '1kg'], image: '/images/kova-house/sweet-box.webp', tag: 'For gifting' },
 ];
-
-const categories = ['All sweets', 'Signature sweets', 'Premium collection', 'Gift boxes'];
-
+const CATEGORIES = ['All sweets', 'Signature Kova', 'Traditional sweets', 'Gifting'];
+const PHONE = '09666833378';
+const PHONE_DISPLAY = '096668 33378';
+const MAPS_URL = 'https://www.google.com/maps/search/?api=1&query=Kova+House+Maruteru+Palakova%2C+926+near+KPHB+Temple+Busstop%2C+Kukatpally%2C+Hyderabad+500072';
+const REVIEW_URL = 'https://search.google.com/local/reviews?placeid=ChIJ4eG4SABByzsRl5b5FwpPNU8';
 const KovaHouseStorefront: React.FC = () => {
-  const [activeCategory, setActiveCategory] = useState('All sweets');
+  const [category, setCategory] = useState('All sweets');
   const [search, setSearch] = useState('');
-  const [selectedWeights, setSelectedWeights] = useState<Record<string, string>>({});
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
-  const products = useMemo(() => DEMO_PRODUCTS.filter((product) => {
-    const categoryMatch = activeCategory === 'All sweets' || product.category === activeCategory;
-    const query = search.trim().toLowerCase();
-    const searchMatch = !query || [product.name, product.telugu, product.category].some((value) => value.toLowerCase().includes(query));
-    return categoryMatch && searchMatch;
-  }), [activeCategory, search]);
-
+  const [weights, setWeights] = useState<Record<string, string>>({});
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const products = useMemo(() => PRODUCTS.filter(p => (category === 'All sweets' || p.category === category) && [p.name, p.telugu, p.category].some(v => v.toLowerCase().includes(search.toLowerCase().trim()))), [category, search]);
 
   return (
-    <div className="min-h-[100dvh] overflow-x-hidden bg-[#F8F4EC] text-[#39271D]" style={{ fontFamily: 'Georgia, "Times New Roman", serif' }}>
-      <div className="bg-[#39271D] px-4 py-2 text-center text-[10px] font-semibold uppercase tracking-[0.22em] text-[#E7D2A3] sm:text-xs">
-        The Taste of Marteru · Traditional Andhra sweets
-      </div>
-
-      <header className="sticky top-0 z-40 border-b border-[#6B4B35]/10 bg-[#F8F4EC]/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-8">
-          <Link to="/k/kova-house" className="group flex items-center gap-3" aria-label="Kova House home">
-            <span className="flex h-11 w-11 items-center justify-center rounded-full border border-[#B99A5B] text-xl text-[#9B7940]">K</span>
-            <span>
-              <span className="block text-xl font-semibold tracking-[0.08em]">KOVA HOUSE</span>
-              <span className="block text-[9px] uppercase tracking-[0.28em] text-[#8D725D]">The Taste of Marteru</span>
-            </span>
-          </Link>
-          <nav className="hidden items-center gap-8 text-xs uppercase tracking-[0.16em] md:flex">
-            <a href="#story" className="transition hover:text-[#9B7940]">Our story</a>
-            <a href="#collection" className="transition hover:text-[#9B7940]">Collection</a>
-            <a href="#gifting" className="transition hover:text-[#9B7940]">Gifting</a>
-          </nav>
-          <div className="flex items-center gap-2">
-            <span className="hidden rounded-full border border-[#B99A5B]/40 px-3 py-2 text-[10px] uppercase tracking-widest text-[#80633B] sm:inline-flex">Preview store</span>
-            <button className="rounded-full border border-[#6B4B35]/20 p-2 md:hidden" onClick={() => setMobileMenuOpen(!mobileMenuOpen)} aria-label="Toggle navigation"><Menu size={18} /></button>
-            <a href="#collection" className="flex items-center gap-2 rounded-full bg-[#39271D] px-4 py-2.5 text-[10px] font-semibold uppercase tracking-widest text-[#F8F4EC] transition hover:bg-[#5A3C2A]">
-              <ShoppingBag size={14} /> Explore
-            </a>
-          </div>
+    <div className="min-h-screen overflow-x-hidden bg-[#F7F2E7] text-[#1E3528] selection:bg-[#D7B56D] selection:text-[#173A2B]">
+      <div className="bg-[#173A2B] px-4 py-2 text-center text-[10px] font-semibold tracking-[.18em] text-[#F5DFA8] sm:text-xs">SRI VENKATESWARA'S KOVA HOUSE <span className="mx-2 text-[#C9A65C]">✦</span> QUALITY NEVER COMPROMISED</div>
+      <header className="sticky top-0 z-40 border-b border-[#D7C9A8]/70 bg-[#FBF8F0]/95 shadow-[0_8px_30px_rgba(28,54,39,.05)] backdrop-blur-xl">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-7 lg:px-10">
+          <a href="#home" className="flex min-w-0 items-center gap-3">
+            <div className="grid h-12 w-12 shrink-0 place-items-center rounded-full border border-[#C6A45D] bg-[#17432E] text-xl font-bold text-[#F5DDA0] shadow-[inset_0_0_0_3px_rgba(245,221,160,.12)]">K<span className="sr-only">ova House</span></div>
+            <div><div className="font-serif text-lg font-bold tracking-[.11em] text-[#173A2B] sm:text-xl">KOVA HOUSE</div><div className="text-[9px] font-semibold uppercase tracking-[.2em] text-[#9A7940]">The taste of Maruteru</div></div>
+          </a>
+          <nav className="hidden items-center gap-8 text-xs font-semibold text-[#365541] lg:flex"><a className="transition hover:text-[#B17D32]" href="#story">Our story</a><a className="transition hover:text-[#B17D32]" href="#collection">Our sweets</a><a className="transition hover:text-[#B17D32]" href="#reviews">Reviews</a><a className="transition hover:text-[#B17D32]" href="#visit">Visit us</a></nav>
+          <div className="flex items-center gap-2"><a href={`tel:${PHONE}`} className="hidden items-center gap-2 rounded-full border border-[#C7AD73] px-4 py-2.5 text-xs font-bold text-[#254832] transition hover:bg-[#F1E5C9] sm:inline-flex"><Phone size={14}/> Call us</a><a href="#collection" className="inline-flex items-center gap-2 rounded-full bg-[#173A2B] px-4 py-2.5 text-xs font-bold text-white shadow-md transition duration-300 hover:-translate-y-0.5 hover:bg-[#28583C]"><ShoppingBag size={14}/> Explore sweets</a><button className="rounded-full border border-[#D7C9A8] p-2 lg:hidden" aria-label="Toggle menu" onClick={() => setMobileOpen(v => !v)}>{mobileOpen ? <X size={19}/> : <Menu size={19}/>}</button></div>
         </div>
-        {mobileMenuOpen && <nav className="flex gap-6 border-t border-[#6B4B35]/10 px-5 py-4 text-xs uppercase tracking-widest md:hidden"><a href="#story" onClick={() => setMobileMenuOpen(false)}>Our story</a><a href="#collection" onClick={() => setMobileMenuOpen(false)}>Collection</a><a href="#gifting" onClick={() => setMobileMenuOpen(false)}>Gifting</a></nav>}
+        {mobileOpen && <nav className="grid gap-1 border-t border-[#E5DAC4] bg-[#FBF8F0] px-5 py-3 text-sm lg:hidden">{[['Our story','#story'],['Our sweets','#collection'],['Reviews','#reviews'],['Visit us','#visit']].map(([label,href])=><a key={href} className="rounded-xl px-3 py-3 hover:bg-[#F1E9D9]" href={href} onClick={()=>setMobileOpen(false)}>{label}</a>)}</nav>}
       </header>
 
-      <main>
-        <section className="relative isolate overflow-hidden">
-          <div className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_75%_35%,rgba(185,154,91,0.22),transparent_42%),linear-gradient(120deg,#F8F4EC_0%,#F1E7D6_100%)]" />
-          <div className="mx-auto grid min-h-[610px] max-w-7xl items-center gap-10 px-5 py-16 sm:px-8 lg:grid-cols-[1.05fr_.95fr] lg:py-24">
-            <div className="max-w-2xl">
-              <div className="mb-6 inline-flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.25em] text-[#967743]"><Sparkles size={13} /> A heritage of sweetness</div>
-              <h1 className="text-5xl font-medium leading-[1.08] tracking-[-0.045em] sm:text-6xl lg:text-7xl">A little taste of <span className="italic text-[#9B7940]">Maruteru.</span></h1>
-              <p className="mt-7 max-w-lg font-sans text-sm leading-7 text-[#735C4B] sm:text-base">Discover the Kova House collection — a premium traditional Andhra sweets experience, thoughtfully presented for sharing and gifting.</p>
-              <div className="mt-9 flex flex-wrap items-center gap-4">
-                <a href="#collection" className="inline-flex items-center gap-3 rounded-full bg-[#39271D] px-7 py-4 font-sans text-[10px] font-semibold uppercase tracking-[0.18em] text-[#F8F4EC] transition hover:-translate-y-0.5 hover:bg-[#5A3C2A]">Discover the collection <ArrowRight size={15} /></a>
-                <span className="font-sans text-[10px] uppercase tracking-[0.16em] text-[#8B735F]">మార్తేరు రుచి</span>
+      <main id="home">
+        <section className="relative isolate overflow-hidden bg-[#173A2B]">
+          <div className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_78%_42%,rgba(218,177,96,.23),transparent_38%),radial-gradient(ellipse_at_8%_90%,rgba(14,92,55,.7),transparent_45%)]"/>
+          <div className="absolute -right-20 top-10 -z-10 h-80 w-80 rounded-full border border-[#D6B66E]/20 sm:h-[34rem] sm:w-[34rem]"/><div className="absolute -right-5 top-24 -z-10 h-64 w-64 rounded-full border border-[#D6B66E]/15 sm:h-[28rem] sm:w-[28rem]"/>
+          <div className="mx-auto grid max-w-7xl items-center gap-10 px-5 py-14 sm:px-8 sm:py-20 lg:grid-cols-[.95fr_1.05fr] lg:py-24">
+            <div className="max-w-xl text-center lg:text-left">
+              <div className="inline-flex items-center gap-2 rounded-full border border-[#D8BB7B]/35 bg-white/[.06] px-4 py-2 text-[10px] font-bold uppercase tracking-[.2em] text-[#E8D29C]"><Leaf size={13}/> A legacy of Maruteru</div>
+              <h1 className="mt-7 font-serif text-5xl font-semibold leading-[1.05] tracking-[-.04em] text-[#FFF9E9] sm:text-6xl lg:text-7xl">A little piece of <span className="italic text-[#E3C27D]">tradition.</span></h1>
+              <p className="mx-auto mt-6 max-w-lg text-sm leading-7 text-[#E4E7D9]/80 sm:text-base lg:mx-0">Discover the rich, familiar taste of authentic Maruteru Kova and traditional sweets — made for sharing, gifting and making memories.</p>
+              <div className="mt-8 flex flex-wrap justify-center gap-3 lg:justify-start"><a href="#collection" className="inline-flex items-center gap-3 rounded-full bg-[#E3C27D] px-6 py-3.5 text-xs font-bold text-[#173A2B] shadow-[0_10px_30px_rgba(0,0,0,.18)] transition duration-300 hover:-translate-y-1 hover:bg-[#F1D99F]">Explore our collection <ArrowRight size={16}/></a><a href={MAPS_URL} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-full border border-white/25 px-6 py-3.5 text-xs font-semibold text-white transition hover:bg-white/10"><MapPin size={15}/> Find our shop</a></div>
+              <div className="mt-10 flex flex-wrap items-center justify-center gap-x-7 gap-y-3 text-[10px] font-semibold uppercase tracking-[.15em] text-[#E5D5B0]/75 lg:justify-start"><span className="flex items-center gap-2"><Star size={13} className="fill-[#E3C27D] text-[#E3C27D]"/> 4.6 Google rating</span><span>103 customer reviews</span><span>Hyderabad, Telangana</span></div>
+            </div>
+            <div className="relative mx-auto w-full max-w-[620px]">
+              <div className="absolute -inset-4 rounded-[2.5rem] border border-[#E3C27D]/25 rotate-2"/><div className="relative grid grid-cols-[1.2fr_.8fr] gap-3 sm:gap-4">
+                <div className="relative row-span-2 min-h-[350px] overflow-hidden rounded-[2rem] border border-white/10 bg-[#B77C3D] shadow-2xl sm:min-h-[480px]"><img src="/images/kova-house/palakova-closeup.webp" alt="Golden traditional Maruteru palakova sweets" className="absolute inset-0 h-full w-full object-cover transition duration-700 hover:scale-105"/><div className="absolute inset-0 bg-gradient-to-t from-[#1B2117]/75 via-transparent to-transparent"/><div className="absolute bottom-5 left-5 text-white"><div className="text-[9px] uppercase tracking-[.2em] text-[#F1D99F]">Signature sweet</div><div className="mt-1 font-serif text-2xl">Maruteru Palakova</div></div></div>
+                <div className="relative min-h-[165px] overflow-hidden rounded-[1.5rem] bg-[#D5B77D] shadow-xl"><img src="/images/kova-house/palakova-box.webp" alt="Kova House palakova in its traditional pack" className="h-full w-full object-cover transition duration-700 hover:scale-105"/></div>
+                <div className="relative min-h-[165px] overflow-hidden rounded-[1.5rem] bg-[#A97845] shadow-xl"><img src="/images/kova-house/sweets-display.webp" alt="Traditional sweets packed fresh at Kova House" className="h-full w-full object-cover transition duration-700 hover:scale-105"/></div>
               </div>
-              <p className="mt-8 font-sans text-[10px] uppercase tracking-[0.15em] text-[#9A8979]">Store preview · Product details and ordering are being prepared</p>
-            </div>
-            <div className="relative mx-auto w-full max-w-[510px]">
-              <div className="absolute -inset-5 rounded-[48%] border border-[#B99A5B]/40" />
-              <div className="relative flex aspect-[4/4.4] flex-col items-center justify-center overflow-hidden rounded-[46%_46%_42%_42%] border border-[#B99A5B]/50 bg-[radial-gradient(ellipse_at_50%_42%,#E9D8B7_0%,#D8C29B_42%,#A98A5D_100%)] p-8 text-center shadow-[0_25px_70px_rgba(57,39,29,0.16)]">
-                <div className="absolute inset-4 rounded-[46%_46%_42%_42%] border border-white/50" />
-                <div className="relative flex h-36 w-36 items-center justify-center rounded-full border border-[#7C5B34]/40 bg-[#F7EBD4]/70 shadow-inner sm:h-44 sm:w-44">
-                  <span className="text-7xl text-[#8B6639] sm:text-8xl">K</span>
-                </div>
-                <span className="relative mt-7 text-xs uppercase tracking-[0.28em] text-[#5A4029]">Kova House</span>
-                <span className="relative mt-2 text-[10px] uppercase tracking-[0.2em] text-[#6F573B]">The Taste of Marteru</span>
-                <span className="relative mt-8 rounded-full border border-[#6F573B]/30 px-4 py-2 font-sans text-[9px] uppercase tracking-[0.2em] text-[#6F573B]">Authentic product photography pending</span>
-              </div>
+              <div className="absolute -bottom-5 left-1/2 flex -translate-x-1/2 items-center gap-3 whitespace-nowrap rounded-full border border-[#E5D5B0]/50 bg-[#FBF8F0] px-5 py-3 shadow-xl sm:left-8 sm:translate-x-0"><span className="grid h-8 w-8 place-items-center rounded-full bg-[#E9DAB7] text-[#936A2D]"><Gift size={16}/></span><span className="text-[10px] font-bold uppercase tracking-[.13em] text-[#284632]">Sweet moments, beautifully packed</span></div>
             </div>
           </div>
+          <a href="#story" className="absolute bottom-4 left-1/2 hidden -translate-x-1/2 items-center gap-2 text-[9px] uppercase tracking-[.2em] text-white/55 lg:flex">Discover our story <ArrowDown size={12}/></a>
         </section>
 
-        <section className="border-y border-[#6B4B35]/10 bg-[#FDFBF6]">
-          <div className="mx-auto grid max-w-7xl grid-cols-1 divide-y divide-[#6B4B35]/10 px-5 py-5 sm:grid-cols-3 sm:divide-x sm:divide-y-0 sm:px-8">
-            <div className="flex items-center justify-center gap-3 py-3 text-center"><Leaf className="text-[#9B7940]" size={18} /><span className="text-[10px] uppercase tracking-[0.16em]">Traditional sweets collection</span></div>
-            <div className="flex items-center justify-center gap-3 py-3 text-center"><Gift className="text-[#9B7940]" size={18} /><span className="text-[10px] uppercase tracking-[0.16em]">Celebrations & gifting</span></div>
-            <div className="flex items-center justify-center gap-3 py-3 text-center"><ShieldCheck className="text-[#9B7940]" size={18} /><span className="text-[10px] uppercase tracking-[0.16em]">Owner-verified product details</span></div>
-          </div>
+        <section className="border-b border-[#E8DDC8] bg-[#FFFCF5]"><div className="mx-auto grid max-w-7xl divide-y divide-[#E8DDC8] px-5 py-3 sm:grid-cols-3 sm:divide-x sm:divide-y-0 sm:px-8">{[{icon:<Leaf size={19}/>,title:'Traditional taste',desc:'Rooted in Andhra heritage'},{icon:<Gift size={19}/>,title:'Made for sharing',desc:'Sweeten every occasion'},{icon:<ShieldCheck size={19}/>,title:'A trusted local favourite',desc:'Loved by our customers'}].map(x=><div key={x.title} className="flex items-center justify-center gap-3 py-4 text-[#9B793F]"><span>{x.icon}</span><span><b className="block text-xs text-[#284632]">{x.title}</b><small className="mt-1 block text-[10px] text-[#8D806B]">{x.desc}</small></span></div>)}</div></section>
+
+        <section id="story" className="mx-auto grid max-w-7xl gap-10 px-5 py-20 sm:px-8 lg:grid-cols-2 lg:gap-20 lg:py-28">
+          <div className="relative min-h-[300px] overflow-hidden rounded-[2rem] bg-[#D7C19A] shadow-[0_20px_55px_rgba(38,56,39,.12)]"><img src="/images/kova-house/shop-front.webp" alt="Kova House sweet shop in Kukatpally" className="absolute inset-0 h-full w-full object-cover"/><div className="absolute inset-0 bg-gradient-to-t from-[#132E20]/60 to-transparent"/><div className="absolute bottom-6 left-6 text-white"><p className="text-[10px] font-semibold uppercase tracking-[.2em] text-[#F1D99F]">Visit Kova House</p><p className="mt-1 font-serif text-2xl">Kukatpally, Hyderabad</p></div></div>
+          <div className="flex flex-col justify-center"><p className="text-[10px] font-bold uppercase tracking-[.24em] text-[#A47D3C]">Our story · మా కథ</p><h2 className="mt-5 font-serif text-4xl leading-tight tracking-[-.03em] text-[#1D3A29] sm:text-5xl">The comfort of home.<br/><span className="italic text-[#A47D3C]">The taste of tradition.</span></h2><p className="mt-6 text-sm leading-8 text-[#6D705F]">Kova House brings the much-loved Maruteru palakova tradition to sweet lovers in Hyderabad. From the first bite to the last crumb, every sweet moment deserves to feel special.</p><p className="mt-4 text-sm leading-8 text-[#6D705F]">Drop by our Kukatpally store, explore the collection and speak with our team about your favourite sweets and celebration orders.</p><a href={MAPS_URL} target="_blank" rel="noreferrer" className="mt-7 inline-flex w-fit items-center gap-2 border-b border-[#B48A43] pb-2 text-xs font-bold text-[#31523A] transition hover:gap-4">Get directions <ArrowRight size={15}/></a></div>
         </section>
 
-        <section id="story" className="mx-auto grid max-w-7xl gap-8 px-5 py-20 sm:px-8 lg:grid-cols-2 lg:gap-20 lg:py-28">
-          <div>
-            <span className="text-[10px] uppercase tracking-[0.25em] text-[#9B7940]">A sweet tradition</span>
-            <h2 className="mt-5 text-4xl font-medium leading-tight tracking-[-0.035em] sm:text-5xl">Rooted in tradition.<br /><span className="italic text-[#9B7940]">Made to be shared.</span></h2>
-          </div>
-          <div className="flex flex-col justify-center">
-            <p className="font-sans text-sm leading-8 text-[#735C4B]">Kova House celebrates the much-loved Maruteru palakova tradition. This digital storefront is being prepared with the care that a heritage sweets brand deserves.</p>
-            <p className="mt-4 font-sans text-xs leading-6 text-[#9A8979]">The owner will confirm the brand story, sourcing, preparation details and all product information before the store opens for orders.</p>
-          </div>
-        </section>
+        <section id="collection" className="bg-[#EEE5D3] px-5 py-20 sm:px-8 lg:py-24"><div className="mx-auto max-w-7xl">
+          <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end"><div><p className="text-[10px] font-bold uppercase tracking-[.24em] text-[#A47D3C]">A little sweetness for everyone</p><h2 className="mt-3 font-serif text-4xl tracking-[-.03em] text-[#1D3A29] sm:text-5xl">Our sweet collection</h2><p className="mt-3 text-sm text-[#79715F]">Explore the favourites from Kova House.</p></div><label className="flex items-center gap-3 rounded-full border border-[#D2C3A7] bg-[#FBF8F0] px-4 py-3 text-[#A47D3C]"><Search size={16}/><input aria-label="Search sweets" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Find your favourite..." className="w-48 bg-transparent text-xs text-[#294632] outline-none placeholder:text-[#A59A84]"/></label></div>
+          <div className="mt-8 flex gap-2 overflow-x-auto pb-2">{CATEGORIES.map(c=><button key={c} onClick={()=>setCategory(c)} className={`whitespace-nowrap rounded-full border px-5 py-2.5 text-[10px] font-bold transition duration-300 ${category===c?'border-[#1C402D] bg-[#1C402D] text-white shadow-md':'border-[#C9B995] bg-[#FBF8F0]/70 text-[#56634E] hover:border-[#A47D3C] hover:text-[#A47D3C]'}`}>{c}</button>)}</div>
+          <div className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">{products.map(p=><article key={p.id} className="group overflow-hidden rounded-[1.5rem] border border-[#E2D6BF] bg-[#FFFCF5] shadow-[0_8px_30px_rgba(41,57,39,.05)] transition duration-500 hover:-translate-y-2 hover:shadow-[0_22px_45px_rgba(41,57,39,.13)]"><button type="button" className="relative block aspect-[4/3] w-full overflow-hidden bg-[#D8C19A] text-left" onClick={()=>setSelectedProduct(p)}><img src={p.image} alt={p.name} className="h-full w-full object-cover transition duration-700 group-hover:scale-105"/><span className="absolute left-4 top-4 rounded-full bg-[#FBF8F0]/95 px-3 py-2 text-[9px] font-bold uppercase tracking-[.12em] text-[#31523A]">{p.tag||p.category}</span><span className="absolute bottom-4 right-4 grid h-10 w-10 place-items-center rounded-full bg-[#FBF8F0] text-[#24432F] shadow-lg transition group-hover:bg-[#E3C27D]"><ArrowRight size={17}/></span></button><div className="p-5 sm:p-6"><p className="text-[10px] font-semibold uppercase tracking-[.15em] text-[#A47D3C]">{p.category}</p><h3 className="mt-2 font-serif text-2xl text-[#203D2B]">{p.name}</h3><p className="mt-1 text-sm text-[#A47D3C]">{p.telugu}</p><p className="mt-3 min-h-12 text-xs leading-6 text-[#77715F]">{p.description}</p><div className="mt-5 flex items-center justify-between border-t border-[#E9DFC9] pt-4"><label className="flex items-center gap-2 text-[10px] font-semibold text-[#77715F]">Pack size <span className="relative"><select aria-label={`Pack size for ${p.name}`} value={weights[p.id]||p.weights[0]} onChange={e=>setWeights(v=>({...v,[p.id]:e.target.value}))} className="appearance-none rounded-lg bg-[#F0E7D7] py-2 pl-3 pr-7 text-xs text-[#284632] outline-none"><option value={p.weights[0]}>{p.weights[0]}</option>{p.weights.slice(1).map(w=><option key={w}>{w}</option>)}</select><ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2"/></span></label><button onClick={()=>setSelectedProduct(p)} className="text-[10px] font-bold uppercase tracking-wider text-[#31523A] transition hover:text-[#A47D3C]">Details <ArrowRight className="ml-1 inline" size={13}/></button></div></div></article>)}</div>
+          {products.length===0&&<p className="py-16 text-center text-sm text-[#77715F]">No sweets match that search. Try another name.</p>}
+          <p className="mt-7 text-center text-[10px] text-[#8A806B]">Product availability, pack sizes and prices are confirmed directly by the store.</p>
+        </div></section>
 
-        <section id="collection" className="bg-[#EFE6D8] px-5 py-20 sm:px-8 lg:py-24">
-          <div className="mx-auto max-w-7xl">
-            <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-end">
-              <div><span className="text-[10px] uppercase tracking-[0.25em] text-[#9B7940]">The collection</span><h2 className="mt-3 text-4xl font-medium tracking-[-0.035em] sm:text-5xl">Explore our sweets</h2><p className="mt-3 font-sans text-xs text-[#806A57]">Demo catalogue · All products and variants require owner approval.</p></div>
-              <label className="flex items-center gap-3 border-b border-[#8C735B]/40 pb-2"><Search size={16} className="text-[#9B7940]" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search collection" className="w-48 bg-transparent font-sans text-xs outline-none placeholder:text-[#9A8979]" /></label>
-            </div>
-            <div className="mt-9 flex gap-2 overflow-x-auto pb-2">{categories.map((category) => <button key={category} onClick={() => setActiveCategory(category)} className={`whitespace-nowrap rounded-full border px-5 py-3 font-sans text-[9px] uppercase tracking-[0.13em] transition ${activeCategory === category ? 'border-[#39271D] bg-[#39271D] text-[#F8F4EC]' : 'border-[#8C735B]/30 text-[#735C4B] hover:border-[#9B7940]'}`}>{category}</button>)}</div>
-            <div className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {products.map((product, index) => (
-                <article key={product.id} className="group overflow-hidden border border-[#8C735B]/20 bg-[#FBF8F1] transition duration-300 hover:-translate-y-1 hover:shadow-[0_18px_40px_rgba(57,39,29,0.09)]">
-                  <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-[radial-gradient(ellipse_at_50%_50%,#E8D8BA_0%,#D9C5A1_55%,#C4AA7C_100%)]">
-                    <div className="absolute inset-4 border border-white/50" />
-                    <div className="text-center"><span className="block text-5xl text-[#8B6639]">{index === 0 ? 'కో' : index === 1 ? 'K' : '✧'}</span><span className="mt-3 block font-sans text-[8px] uppercase tracking-[0.2em] text-[#6F573B]">Product photograph pending</span></div>
-                    <span className="absolute left-4 top-4 bg-[#F8F4EC]/90 px-3 py-2 font-sans text-[8px] uppercase tracking-[0.16em] text-[#80633B]">Demo product</span>
-                  </div>
-                  <div className="p-5">
-                    <div className="flex items-start justify-between gap-3"><div><h3 className="text-xl">{product.name}</h3><p className="mt-1 text-xs text-[#9B7940]">{product.telugu}</p></div><span className="mt-1 text-[9px] uppercase tracking-widest text-[#9A8979]">Preview</span></div>
-                    <p className="mt-4 min-h-12 font-sans text-xs leading-6 text-[#806A57]">{product.description}</p>
-                    <label className="mt-4 flex items-center justify-between border-y border-[#8C735B]/20 py-3 font-sans text-[9px] uppercase tracking-widest text-[#806A57]">Pack size <span className="relative flex items-center gap-2"><select value={selectedWeights[product.id] || '250g'} onChange={(event) => setSelectedWeights((current) => ({ ...current, [product.id]: event.target.value }))} className="appearance-none bg-transparent pr-5 text-right text-[#39271D] outline-none">{product.weights.map((weight) => <option key={weight} value={weight}>{weight}</option>)}</select><ChevronDown size={12} className="pointer-events-none absolute right-0" /></span></label>
-                    <div className="mt-4 flex items-center justify-between"><span className="font-sans text-xs text-[#8C735B]">Price to be confirmed</span><span className="rounded-full border border-[#B99A5B]/50 px-3 py-2 font-sans text-[8px] uppercase tracking-widest text-[#8B6639]">Coming soon</span></div>
-                  </div>
-                </article>
-              ))}
-            </div>
-            {products.length === 0 && <p className="py-16 text-center font-sans text-sm text-[#806A57]">No demo products match your search.</p>}
-          </div>
-        </section>
+        <section id="reviews" className="mx-auto max-w-7xl px-5 py-20 sm:px-8 lg:py-24"><div className="grid gap-10 rounded-[2rem] border border-[#E7DCC6] bg-[#FFFCF5] p-7 shadow-[0_20px_55px_rgba(38,56,39,.06)] sm:p-10 lg:grid-cols-[.8fr_1.2fr] lg:p-14"><div><p className="text-[10px] font-bold uppercase tracking-[.24em] text-[#A47D3C]">A little love from our customers</p><h2 className="mt-3 font-serif text-4xl text-[#1D3A29]">Loved for our taste.</h2><p className="mt-3 text-sm leading-7 text-[#77715F]">Our neighbourhood customers make Kova House special. Thank you for every visit, kind word and recommendation.</p><a href={REVIEW_URL} target="_blank" rel="noreferrer" className="mt-6 inline-flex items-center gap-2 rounded-full bg-[#1D402D] px-5 py-3 text-xs font-bold text-white transition hover:-translate-y-0.5 hover:bg-[#2B5B3E]">Read Google reviews <ArrowRight size={14}/></a></div><div className="grid gap-6 sm:grid-cols-[.8fr_1.2fr] sm:items-center"><div className="rounded-2xl bg-[#F2E9D8] p-6 text-center"><div className="font-serif text-6xl text-[#1D402D]">4.6</div><div className="mt-2 flex justify-center gap-1 text-[#D5A544]">{Array.from({length:5},(_,i)=><Star key={i} size={17} className="fill-current"/>)}</div><p className="mt-2 text-xs font-bold text-[#435640]">Google rating</p><p className="mt-1 text-[10px] text-[#857A65]">103 reviews · as shown in the supplied listing</p></div><div className="space-y-4"><div><div className="flex justify-between text-xs font-semibold text-[#425640]"><span>Customer satisfaction</span><span>4.6 / 5</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-[#E9E0CE]"><div className="h-full w-[92%] rounded-full bg-[#D4A64E]"/></div></div><blockquote className="rounded-2xl border border-[#E9DFC9] p-5"><div className="mb-2 flex gap-1 text-[#D5A544]">{Array.from({length:5},(_,i)=><Star key={i} size={13} className="fill-current"/>)}</div><p className="font-serif text-lg italic leading-7 text-[#3D503B]">“Fresh sweets, authentic flavour, clean environment and excellent service.”</p><p className="mt-3 text-[10px] text-[#8B806B]">Customer review excerpt shown in the supplied Google listing</p></blockquote></div></div></div></section>
 
-        <section id="gifting" className="mx-auto max-w-7xl px-5 py-20 sm:px-8 lg:py-24">
-          <div className="relative overflow-hidden bg-[#39271D] px-7 py-12 text-[#F8F4EC] sm:px-14 sm:py-16">
-            <div className="absolute -right-12 -top-24 h-72 w-72 rounded-full border border-[#B99A5B]/30" /><div className="absolute -right-2 -top-14 h-52 w-52 rounded-full border border-[#B99A5B]/20" />
-            <div className="relative max-w-2xl"><span className="text-[10px] uppercase tracking-[0.25em] text-[#D6BD86]">Made for moments</span><h2 className="mt-4 text-4xl leading-tight sm:text-5xl">A thoughtful gift,<br /><span className="italic text-[#D6BD86]">a sweeter celebration.</span></h2><p className="mt-5 max-w-lg font-sans text-sm leading-7 text-white/65">Wedding favours, corporate gifting and celebration orders will be available after the owner confirms pack options, minimum quantities and fulfilment schedules.</p><span className="mt-8 inline-flex items-center gap-3 border border-[#D6BD86]/50 px-5 py-3 font-sans text-[9px] uppercase tracking-[0.18em] text-[#D6BD86]">Bulk enquiries opening soon <ArrowRight size={14} /></span></div>
-          </div>
-        </section>
+        <section id="gifting" className="relative isolate overflow-hidden bg-[#1A3D2B] px-5 py-16 text-[#FFF8E8] sm:px-8 lg:py-20"><div className="absolute -right-20 -top-32 -z-10 h-96 w-96 rounded-full border border-[#E3C27D]/20"/><div className="mx-auto flex max-w-7xl flex-col justify-between gap-8 md:flex-row md:items-center"><div className="max-w-2xl"><p className="text-[10px] font-bold uppercase tracking-[.24em] text-[#E3C27D]">Celebrate with something sweet</p><h2 className="mt-4 font-serif text-4xl leading-tight sm:text-5xl">Share happiness.<br/><span className="italic text-[#E3C27D]">One sweet at a time.</span></h2><p className="mt-4 max-w-xl text-sm leading-7 text-white/70">Planning a family celebration, festive gathering or a special gift? Contact our store to discuss your requirements.</p></div><a href={`https://wa.me/${PHONE}?text=${encodeURIComponent('Hello Kova House, I would like to enquire about sweets and gifting.')}`} target="_blank" rel="noreferrer" className="inline-flex shrink-0 items-center justify-center gap-3 rounded-full bg-[#E3C27D] px-7 py-4 text-xs font-bold text-[#173A2B] shadow-xl transition duration-300 hover:-translate-y-1 hover:bg-[#F1D99F]"><MessageCircle size={17}/> Enquire on WhatsApp <ArrowRight size={15}/></a></div></section>
 
-        <section className="border-t border-[#6B4B35]/10 bg-[#FDFBF6] px-5 py-10 sm:px-8">
-          <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-4 text-center sm:flex-row sm:text-left"><div><p className="text-lg tracking-[0.1em]">KOVA HOUSE</p><p className="mt-1 font-sans text-[9px] uppercase tracking-[0.2em] text-[#9A8979]">The Taste of Marteru</p></div><p className="font-sans text-[10px] text-[#9A8979]">© {new Date().getFullYear()} Kova House. Store preview powered by BhojanOS.</p><div className="flex items-center gap-2 font-sans text-[9px] uppercase tracking-widest text-[#806A57]"><Truck size={14} /> Delivery options coming soon</div></div>
-        </section>
+        <section id="visit" className="mx-auto grid max-w-7xl gap-8 px-5 py-20 sm:px-8 lg:grid-cols-2 lg:py-24"><div><p className="text-[10px] font-bold uppercase tracking-[.24em] text-[#A47D3C]">Come say hello</p><h2 className="mt-3 font-serif text-4xl text-[#1D3A29] sm:text-5xl">Find Kova House.</h2><p className="mt-4 text-sm leading-7 text-[#77715F]">Visit our sweet shop in Kukatpally, Hyderabad. We look forward to welcoming you.</p><div className="mt-8 space-y-5"><div className="flex gap-4"><span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#EDE3CF] text-[#9B793F]"><MapPin size={19}/></span><div><b className="text-sm text-[#284632]">Our store</b><p className="mt-1 text-xs leading-6 text-[#77715F]">926, near KPHB Temple Bus Stop,<br/>Kukatpally Housing Board Colony, KPHB Phase 2,<br/>Kukatpally, Hyderabad, Telangana 500072</p><a className="mt-2 inline-block text-xs font-bold text-[#9B793F] hover:underline" href={MAPS_URL} target="_blank" rel="noreferrer">Open in Google Maps ↗</a></div></div><div className="flex gap-4"><span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#EDE3CF] text-[#9B793F]"><Phone size={18}/></span><div><b className="text-sm text-[#284632]">Call the store</b><a className="mt-1 block text-sm text-[#77715F] hover:text-[#9B793F]" href={`tel:${PHONE}`}>{PHONE_DISPLAY}</a></div></div><div className="flex gap-4"><span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#EDE3CF] text-[#9B793F]"><Clock3 size={18}/></span><div><b className="text-sm text-[#284632]">Store timings</b><p className="mt-1 text-xs text-[#77715F]">Please call ahead to confirm today's opening hours.</p></div></div></div></div><a href={MAPS_URL} target="_blank" rel="noreferrer" className="group relative min-h-[320px] overflow-hidden rounded-[2rem] border border-[#D8C9A9] bg-[#E5DCCB]"><div className="absolute inset-0 bg-[linear-gradient(35deg,transparent_48%,rgba(255,255,255,.8)_49%,rgba(255,255,255,.8)_51%,transparent_52%),linear-gradient(125deg,transparent_46%,rgba(255,255,255,.75)_47%,rgba(255,255,255,.75)_49%,transparent_50%)] bg-[length:100px_100px]"/><div className="absolute inset-0 grid place-items-center"><div className="rounded-2xl border border-[#E3D3B0] bg-[#FFFCF5]/95 p-7 text-center shadow-xl transition duration-300 group-hover:-translate-y-1"><span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-[#1D402D] text-[#F2D995]"><MapPin size={22}/></span><p className="mt-3 font-serif text-2xl text-[#1D3A29]">Kova House</p><p className="mt-1 text-xs text-[#7B725F]">Kukatpally · Hyderabad</p><span className="mt-4 inline-flex items-center gap-2 text-xs font-bold text-[#9B793F]">Get directions <ArrowRight size={14}/></span></div></div></a></section>
       </main>
+      <footer className="border-t border-[#D8C9A9] bg-[#F0E8D9] px-5 py-8 sm:px-8"><div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-4 text-center sm:flex-row sm:text-left"><div><p className="font-serif text-lg font-bold tracking-[.12em] text-[#1D3A29]">KOVA HOUSE</p><p className="mt-1 text-[9px] uppercase tracking-[.2em] text-[#9B793F]">The taste of Maruteru</p></div><p className="text-[10px] text-[#817762]">© {new Date().getFullYear()} Kova House · Storefront powered by BhojanOS</p><a href={`tel:${PHONE}`} className="inline-flex items-center gap-2 text-xs font-bold text-[#31523A]"><Phone size={13}/> {PHONE_DISPLAY}</a></div></footer>
+      {selectedProduct&&<div role="dialog" aria-modal="true" aria-label={selectedProduct.name} className="fixed inset-0 z-[70] grid place-items-center bg-[#102719]/70 p-4 backdrop-blur-sm" onClick={()=>setSelectedProduct(null)}><div className="relative grid w-full max-w-2xl overflow-hidden rounded-[1.5rem] bg-[#FFFCF5] shadow-2xl sm:grid-cols-2" onClick={e=>e.stopPropagation()}><button aria-label="Close product details" className="absolute right-3 top-3 z-10 rounded-full bg-[#FFFCF5] p-2 text-[#24432F] shadow" onClick={()=>setSelectedProduct(null)}><X size={18}/></button><img src={selectedProduct.image} alt={selectedProduct.name} className="h-64 w-full object-cover sm:h-full"/><div className="p-7"><p className="text-[10px] font-bold uppercase tracking-[.18em] text-[#A47D3C]">{selectedProduct.category}</p><h3 className="mt-3 font-serif text-3xl text-[#1D3A29]">{selectedProduct.name}</h3><p className="mt-2 text-sm text-[#A47D3C]">{selectedProduct.telugu}</p><p className="mt-5 text-sm leading-7 text-[#77715F]">{selectedProduct.description}</p><p className="mt-5 text-xs text-[#77715F]">For current availability, pack options and pricing, please contact the store.</p><a href={`tel:${PHONE}`} className="mt-6 inline-flex items-center gap-2 rounded-full bg-[#1D402D] px-5 py-3 text-xs font-bold text-white"><Phone size={14}/> Call to enquire</a></div></div></div>}
     </div>
   );
 };
-
 export default KovaHouseStorefront;
