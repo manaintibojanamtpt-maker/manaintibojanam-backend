@@ -180,6 +180,10 @@
   ],
   "rewrites": [
     {
+      "source": "/preview/kova-house",
+      "destination": "/index.html"
+    },
+    {
       "source": "/api/:path*",
       "destination": "https://manaintibojanam-backend.onrender.com/api/:path*"
     },
