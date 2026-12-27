@@ -90,3 +90,24 @@ Order lifecycle: placed → accepted/rejected → preparing → packed → dispa
 ## Explicitly not done yet
 
 This foundation document does not claim that the Kova House tenant, product catalogue, payment credentials, WhatsApp sender, domain, or production deployment exist. No live Firestore data or production hosting configuration has been changed.
+
+
+## Confirmed demo decisions
+
+- Preferred URL: `kova-house.bhojanos.com` (requires DNS and hosting domain attachment before it can resolve publicly).
+- Demo catalogue: placeholder entries only, with no prices or factual ingredient, allergen, FSSAI or shelf-life claims.
+- Owner access: pending; no owner account or membership is provisioned.
+
+## Phase 1 implementation status
+
+- Added a premium responsive Kova House storefront preview at `/preview/kova-house`.
+- Added a tenant-specific storefront renderer for the `kova-house` tenant slug.
+- Added tenant slug resolution for BhojanOS-owned subdomains while preserving the existing `/k/:slug` path behavior.
+- Added unit coverage for path-based slug resolution, tenant subdomain resolution and reserved/unrelated hostnames.
+- The storefront uses illustrative visual placeholders rather than generated or unlicensed product photography.
+- Product weights are demonstration selectors only. They do not create cart lines or represent live inventory or prices.
+- Checkout, customer accounts, order placement, payment collection, owner dashboard provisioning and WhatsApp notifications are not enabled in this preview.
+
+## Verification boundary
+
+GitHub source files and commits were updated, but this environment did not execute the repository's Node test suite, TypeScript compiler, browser automation, Firestore emulator or hosting verification. Treat the code as an implementation preview awaiting CI/local verification, not as a production-ready release. No production deployment, DNS change, Firestore write, payment credential change or owner provisioning was performed.
