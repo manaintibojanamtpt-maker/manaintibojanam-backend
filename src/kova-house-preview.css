@@ -1,0 +1,79 @@
+/* Isolated customer-facing Kova House preview layer. */
+html:has(#kova-house-root) {
+  scroll-behavior: smooth;
+  background: #F8F7F1;
+  -webkit-text-size-adjust: 100%;
+}
+body:has(#kova-house-root) {
+  min-width: 320px;
+  min-height: 100dvh;
+  overflow-x: clip;
+  background: #F8F7F1 !important;
+  color: #142719 !important;
+  font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  overscroll-behavior-y: auto;
+}
+#kova-house-root {
+  width: 100%;
+  min-width: 0;
+  min-height: 100dvh;
+  overflow-x: clip;
+  isolation: isolate;
+}
+#kova-house-root *, #kova-house-root *::before, #kova-house-root *::after {
+  box-sizing: border-box;
+}
+#kova-house-root img {
+  display: block;
+  max-width: 100%;
+  object-fit: cover;
+}
+#kova-house-root a,
+#kova-house-root button,
+#kova-house-root select {
+  touch-action: manipulation;
+}
+#kova-house-root a:focus-visible,
+#kova-house-root button:focus-visible,
+#kova-house-root select:focus-visible,
+#kova-house-root input:focus-visible {
+  outline: 3px solid #B18A24 !important;
+  outline-offset: 3px;
+}
+#kova-house-root section[id] {
+  scroll-margin-top: 88px;
+}
+#kova-house-root .kh-image-fallback {
+  background:
+    radial-gradient(circle at 20% 15%, rgba(255,255,255,.55), transparent 42%),
+    linear-gradient(135deg, #D9C29A, #B98B50 55%, #76512D);
+}
+#kova-house-root .kh-product-card {
+  min-width: 0;
+}
+@media (max-width: 639px) {
+  #kova-house-root {
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+  }
+  #kova-house-root h1 {
+    font-size: clamp(2.35rem, 10vw, 3.25rem);
+    line-height: .98;
+    overflow-wrap: anywhere;
+  }
+  #kova-house-root h2 {
+    overflow-wrap: break-word;
+  }
+  #kova-house-root .kh-mobile-dock {
+    width: min(calc(100vw - 24px), 460px);
+    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html:has(#kova-house-root) { scroll-behavior: auto; }
+  #kova-house-root *, #kova-house-root *::before, #kova-house-root *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
