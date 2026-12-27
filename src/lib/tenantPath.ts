@@ -17,8 +17,17 @@ export const tenantRepositoryCache = new RepositoryCache<TenantInfo>({
 
 export function parseStorefrontSlug(pathname?: string): string {
   const path = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '');
-  const match = path.match(/^\/k\/([^/]+)/);
-  return match ? decodeURIComponent(match[1]) : '';
+  const match = path.match(/^\\/k\\/([^/]+)/);
+  if (match) return decodeURIComponent(match[1]);
+
+  // Resolve BhojanOS-owned tenant subdomains through the same validated directory.
+  // Custom domains must use a verified domain-to-tenant mapping, not hostname guessing.
+  if (typeof window !== 'undefined') {
+    const hostname = window.location.hostname.toLowerCase();
+    const subdomain = hostname.match(/^([a-z0-9-]+)\\.bhojanos\\.com$/);
+    if (subdomain && subdomain[1] !== 'www' && subdomain[1] !== 'api') return subdomain[1];
+  }
+  return '';
 }
 
 function parseTenantCacheEntry(raw: string): ValidatedTenantCacheEntry | null {
