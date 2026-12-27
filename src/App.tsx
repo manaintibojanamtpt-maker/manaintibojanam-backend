@@ -576,6 +576,7 @@ const AppContent: React.FC = () => {
   const mainRoutes = (
     <Routes>
       <Route path="/" element={<StorefrontRootRoute />} />
+      <Route path="/preview/kova-house" element={<KovaHouseStorefront />} />
       <Route path="/menu" element={<Menu />} />
       <Route path="/orders" element={<ProtectedRoute><MyOrders /></ProtectedRoute>} />
       <Route path="/subscription" element={<SubscriptionPage />} />
