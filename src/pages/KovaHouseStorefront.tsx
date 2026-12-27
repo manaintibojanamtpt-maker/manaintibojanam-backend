@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, ChevronDown, Gift, Leaf, Menu, Search, ShieldCheck, ShoppingBag, Sparkles, Truck } from 'lucide-react';
-import { useTenant } from '../context/TenantContext';
 
 type DemoProduct = {
   id: string;
@@ -21,7 +20,6 @@ const DEMO_PRODUCTS: DemoProduct[] = [
 const categories = ['All sweets', 'Signature sweets', 'Premium collection', 'Gift boxes'];
 
 const KovaHouseStorefront: React.FC = () => {
-  const { tenantInfo } = useTenant();
   const [activeCategory, setActiveCategory] = useState('All sweets');
   const [search, setSearch] = useState('');
   const [selectedWeights, setSelectedWeights] = useState<Record<string, string>>({});
