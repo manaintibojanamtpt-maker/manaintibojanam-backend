@@ -12,7 +12,7 @@ const CATEGORIES = ['All sweets', 'Signature Kova', 'Traditional sweets', 'Gifti
 const PHONE = '09666833378';
 const PHONE_DISPLAY = '096668 33378';
 const MAPS_URL = 'https://www.google.com/maps/search/?api=1&query=Kova+House+Maruteru+Palakova%2C+926+near+KPHB+Temple+Busstop%2C+Kukatpally%2C+Hyderabad+500072';
-const REVIEW_URL = 'https://search.google.com/local/reviews?placeid=ChIJ4eG4SABByzsRl5b5FwpPNU8';
+const REVIEW_URL = MAPS_URL;
 const KovaHouseStorefront: React.FC = () => {
   const [category, setCategory] = useState('All sweets');
   const [search, setSearch] = useState('');
