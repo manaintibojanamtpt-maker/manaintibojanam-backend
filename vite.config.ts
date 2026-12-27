@@ -127,6 +127,7 @@ export default defineConfig(({ mode }) => {
         input: {
           main: path.resolve(root, 'index.html'),
           marketing: path.resolve(root, 'marketing.html'),
+          kovaHousePreview: path.resolve(root, 'kova-house-preview.html'),
         },
         output: {
           manualChunks(id) {
