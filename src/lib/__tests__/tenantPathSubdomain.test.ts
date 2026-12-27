@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseStorefrontSlug } from '../tenantPath';
 
-const originalWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
+const originalWindow = (globalThis as any).window;
 
 function setLocation(hostname: string, pathname: string) {
   (globalThis as typeof globalThis & { window?: unknown }).window = {
