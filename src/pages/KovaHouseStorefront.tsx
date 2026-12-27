@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, ChevronDown, Gift, Heart, Leaf, Menu, Search, ShieldCheck, ShoppingBag, Sparkles, Truck } from 'lucide-react';
+import { ArrowRight, ChevronDown, Gift, Leaf, Menu, Search, ShieldCheck, ShoppingBag, Sparkles, Truck } from 'lucide-react';
 import { useTenant } from '../context/TenantContext';
 
 type DemoProduct = {
@@ -34,7 +34,6 @@ const KovaHouseStorefront: React.FC = () => {
     return categoryMatch && searchMatch;
   }), [activeCategory, search]);
 
-  const storeName = tenantInfo?.name || 'Kova House';
 
   return (
     <div className="min-h-[100dvh] overflow-x-hidden bg-[#F8F4EC] text-[#39271D]" style={{ fontFamily: 'Georgia, "Times New Roman", serif' }}>
