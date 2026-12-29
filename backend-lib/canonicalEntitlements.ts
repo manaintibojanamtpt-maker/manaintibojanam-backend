@@ -52,8 +52,8 @@ export type FeatureKey =
  * All entitlement checks MUST use this matrix.
  */
 export const CANONICAL_ENTITLEMENT_MATRIX: Record<PlanId, FeatureKey[]> = {
-  starter: ['storefront', 'directOrders', 'basicAnalytics'],
-  growth: ['storefront', 'directOrders', 'basicAnalytics', 'advancedAnalytics', 'inventory', 'marketingTools', 'aiCore'],
+  starter: ['storefront', 'directOrders', 'basicAnalytics', 'deliveryEngine'],
+  growth: ['storefront', 'directOrders', 'basicAnalytics', 'advancedAnalytics', 'inventory', 'marketingTools', 'aiCore', 'deliveryEngine'],
   pro: ['storefront', 'directOrders', 'basicAnalytics', 'advancedAnalytics', 'inventory', 'marketingTools', 'aiCore', 'aiFull', 'deliveryEngine', 'customerMemory'],
   enterprise: ['storefront', 'directOrders', 'basicAnalytics', 'advancedAnalytics', 'inventory', 'marketingTools', 'aiCore', 'aiFull', 'deliveryEngine', 'customerMemory', 'customIntegrations'],
 };
