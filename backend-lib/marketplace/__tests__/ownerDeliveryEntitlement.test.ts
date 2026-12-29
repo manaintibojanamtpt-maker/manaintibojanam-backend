@@ -48,16 +48,10 @@ describe('ownerDeliveryEntitlement & Route Access Regression Tests', () => {
     assert.equal(plan, 'pro');
   });
 
-  it('2 & 5 & 6. Non-entitled tenant receives 403 with requiresUpgrade: true', async () => {
-    const mockDb = createMockDb('starter');
-
-    try {
-      await assertDeliveryEngineEntitlement(mockDb, 'mana-inti');
-      assert.fail('Should have thrown entitlement error');
-    } catch (err: any) {
-      assert.equal(err.statusCode, 403);
-      assert.equal(err.requiresUpgrade, true);
-      assert.match(err.message, /does not support deliveryEngine/);
+  it('2. Delivery partner access is included for every subscription plan', async () => {
+    for (const planId of ['starter', 'growth', 'pro', 'enterprise']) {
+      const plan = await assertDeliveryEngineEntitlement(createMockDb(planId), 'mana-inti');
+      assert.equal(plan, planId);
     }
   });
 

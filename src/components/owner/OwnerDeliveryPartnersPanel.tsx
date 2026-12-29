@@ -131,9 +131,10 @@ export function OwnerDeliveryPartnersPanel({ tenantId }: { tenantId: string }) {
       <div>
         <h2 className="text-xl font-bold text-white">Delivery Partners</h2>
         <p className="text-sm text-white/55 mt-1 leading-relaxed">
-          Connect <span className="text-white/80">your kitchen’s own</span> Uber Direct / Porter /
-          Rapido account for dispatch. Until a partner is live, you can still paste a tracking link
-          on each order.
+          Delivery partner setup is available to every onboarded BhojanOS restaurant, regardless
+          of subscription plan. Connect an eligible merchant account or enable manual tracking.
+          Live API booking depends on the provider’s credentials, serviceability and partner approval;
+          delivery and trip charges remain subject to your provider agreement.
         </p>
       </div>
 
