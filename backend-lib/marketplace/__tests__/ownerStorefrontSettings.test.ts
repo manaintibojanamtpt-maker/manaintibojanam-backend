@@ -29,6 +29,25 @@ describe('owner storefront settings API contract', () => {
     assert.match(source, /stripUndefinedDeep\(updates\)/);
   });
 
+  it('normalizes location writes so coordinates and geohash stay in sync', () => {
+    const source = fs.readFileSync(
+      path.join(process.cwd(), 'backend-lib/marketplace/ownerStorefrontRoutes.ts'),
+      'utf8',
+    );
+    assert.match(source, /mergeTenantLocation\(existing\.location, body\.location\)/);
+  });
+
+  it('owner settings never converts blank coordinates to zero during save', () => {
+    const source = fs.readFileSync(
+      path.join(process.cwd(), 'src/pages/owner/OwnerSettings.tsx'),
+      'utf8',
+    );
+    assert.match(source, /parseKitchenCoordinates\(formData\.lat, formData\.lng\)/);
+    assert.match(source, /location: locationPayload/);
+    assert.doesNotMatch(source, /lat: Number\(formData\.lat\) \|\| 0/);
+    assert.doesNotMatch(source, /lng: Number\(formData\.lng\) \|\| 0/);
+  });
+
   it('exposes per-slug tenant sync revision endpoint', () => {
     const source = fs.readFileSync(
       path.join(process.cwd(), 'backend-lib/marketplace/marketplaceRoutes.ts'),
