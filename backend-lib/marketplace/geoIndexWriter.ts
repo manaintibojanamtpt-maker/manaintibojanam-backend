@@ -15,16 +15,18 @@ function resolveTenantCoordinates(
   const location = raw.location as Record<string, unknown> | undefined;
   if (!location) return null;
 
-  const lat = typeof location.lat === 'string' && location.lat.trim() === ''
-    ? Number.NaN
-    : Number(location.lat);
-  const lng = typeof location.lng === 'string' && location.lng.trim() === ''
-    ? Number.NaN
-    : Number(location.lng);
+  const toCoordinate = (value: unknown): number | undefined => {
+    if (typeof value === 'string' && value.trim() === '') return undefined;
+    if (typeof value !== 'number' && typeof value !== 'string') return undefined;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  };
+  const lat = toCoordinate(location.lat);
+  const lng = toCoordinate(location.lng);
 
   if (
-    !Number.isFinite(lat) ||
-    !Number.isFinite(lng) ||
+    lat === undefined ||
+    lng === undefined ||
     lat < -90 ||
     lat > 90 ||
     lng < -180 ||
