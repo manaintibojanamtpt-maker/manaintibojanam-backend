@@ -15,7 +15,7 @@ import toast from 'react-hot-toast';
 import logo from '../../assets/bhojan-os-logo.png';
 import { recordOrderCompletion } from '../../services/AnalyticsService';
 import { updateMenuItem, updateOrderStatus as apiUpdateOrderStatus } from '../../services/api';
-import { updateOwnerOrderStatus, verifyOwnerOrderPayment } from '../../lib/ownerOrdersApi';
+import { updateOwnerOrderDelivery, updateOwnerOrderStatus, verifyOwnerOrderPayment } from '../../lib/ownerOrdersApi';
 import { orchestrateOwnerDispatch } from '../../lib/ownerDeliveryIntegrationsApi';
 import { OrderStatus } from '../../types';
 import { DELIVERY_PARTNER_OPTIONS, deliveryPartnerLabel, getTrackingUrl, isThirdPartyDeliveryPartner, validateOwnerDeliveryFields } from '../../lib/deliveryPartners';
@@ -51,11 +51,13 @@ const OwnerOrders: React.FC = () => {
   // Dispatch Modal State
   const [dispatchModalOpen, setDispatchModalOpen] = useState(false);
   const [dispatchOrder, setDispatchOrder] = useState<string | null>(null);
+  const [dispatchMode, setDispatchMode] = useState<'dispatch' | 'update'>('dispatch');
   const [dispatchData, setDispatchData] = useState({
     deliveryPartner: 'Rapido',
     trackingUrl: '',
     riderName: '',
     riderPhone: '',
+    estimatedDeliveryMinutes: '',
     notifyCustomer: true
   });
   const remindedDeliveriesRef = useRef<Set<string>>(new Set());
@@ -224,6 +226,25 @@ const OwnerOrders: React.FC = () => {
     } finally {
       setUpdatingOrderId(null);
     }
+  };
+
+  const openDispatchModal = (order: Order, mode: 'dispatch' | 'update') => {
+    if (!tenantId) {
+      toast.error('Your restaurant workspace is not ready. Refresh and try again.');
+      return;
+    }
+
+    setDispatchOrder(order.id);
+    setDispatchMode(mode);
+    setDispatchData({
+      deliveryPartner: deliveryPartnerLabel(order.deliveryPartner) || 'Rapido',
+      trackingUrl: getTrackingUrl(order) || '',
+      riderName: order.riderName || '',
+      riderPhone: order.riderPhone || '',
+      estimatedDeliveryMinutes: '',
+      notifyCustomer: true,
+    });
+    setDispatchModalOpen(true);
   };
 
   const handleDispatch = async (e: React.FormEvent) => {
