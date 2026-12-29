@@ -74,6 +74,7 @@ export const useEntitlements = (): Entitlements => {
         canPublish: false,
         features: {
           ...defaultEntitlements.features,
+          deliveryIntelligence: true,
         }
       };
       break;
@@ -84,6 +85,7 @@ export const useEntitlements = (): Entitlements => {
         canPublish: true,
         features: {
           ...defaultEntitlements.features,
+          deliveryIntelligence: true,
           marketing: true,
           customerInsights: true,
           predictiveSupply: true,
@@ -130,14 +132,12 @@ export const useEntitlements = (): Entitlements => {
     entitlements.canPublish = false;
     entitlements.features.marketing = false;
     entitlements.features.predictiveSupply = false;
-    entitlements.features.deliveryIntelligence = false;
   }
 
   if (!isEmailVerified) {
     entitlements.canPublish = false;
     entitlements.features.marketing = false;
     entitlements.features.predictiveSupply = false;
-    entitlements.features.deliveryIntelligence = false;
     entitlements.features.revenueInsights = false;
     entitlements.features.customerInsights = false;
     entitlements.features.aiBusinessCoach = false;
