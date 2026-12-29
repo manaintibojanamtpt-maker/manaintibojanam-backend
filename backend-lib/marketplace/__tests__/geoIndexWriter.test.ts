@@ -110,6 +110,22 @@ describe('tenant geo-index coordinate synchronization', () => {
     assert.equal(docs.size, 0);
   });
 
+  it('removes old entries when either coordinate is null rather than coercing null to zero', async () => {
+    const { db, docs } = createMockDb({
+      old_a_inti: { tenantId: 'inti', geohashPrefix: 'old_a', status: 'active' },
+    });
+
+    await syncTenantGeoIndexEntry(db, fieldValue, 'inti', {
+      slug: 'inti',
+      name: 'Inti Bojanam',
+      status: 'active',
+      storeStatus: 'published',
+      location: { lat: null, lng: 73.97 },
+    });
+
+    assert.equal(docs.size, 0);
+  });
+
   it('removes all geo-index entries when a restaurant is no longer consumer-visible', async () => {
     const { db, docs } = createMockDb({
       old_a_inti: { tenantId: 'inti', geohashPrefix: 'old_a', status: 'active' },
