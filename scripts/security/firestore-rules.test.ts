@@ -4,6 +4,10 @@ import assert from 'node:assert/strict';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { placeMarketplaceOrder } from '../../backend-lib/marketplace/projectCheckout.js';
+
+// Emulator-only test secret. Never used by production deployments.
+process.env.ORDER_GUEST_TOKEN_SECRET ??=
+  'orderbhojan-firestore-rules-test-secret-2026-only';
 /**
  * M0 PR-6 — Firestore security rules tests (emulator-backed).
  * Run: npm run test:rules

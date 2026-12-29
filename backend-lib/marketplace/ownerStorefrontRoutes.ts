@@ -9,6 +9,7 @@ import { publishTenantDomainEvent } from './tenantDomainEventBus.js';
 import { inferStorefrontEventType } from '../domain/TenantDomainEventTypes.js';
 import { parseFirestoreTenant } from './projectFoodMenuV1.js';
 import { isStoreOpenNow, resolveStoreTiming } from './tenantProjectionHelpers.js';
+import { mergeTenantLocation } from './tenantLocation.js';
 import {
   MarketplaceMediaValidationError,
   sanitizeMarketplacePayload,
@@ -118,7 +119,7 @@ export function registerOwnerStorefrontRoutes(
       }
       if (body.contact) mergeObject('contact', body.contact);
       if (typeof body.deliveryNotes === 'string') updates.deliveryNotes = body.deliveryNotes;
-      if (body.location) mergeObject('location', body.location);
+      if (body.location) updates.location = mergeTenantLocation(existing.location, body.location);
       if (body.deliveryConfig) mergeObject('deliveryConfig', body.deliveryConfig);
       if (body.pricingConfig) mergeObject('pricingConfig', body.pricingConfig);
       if (body.paymentConfig) mergePaymentConfig(body.paymentConfig);

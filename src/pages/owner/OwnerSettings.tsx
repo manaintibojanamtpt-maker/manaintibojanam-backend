@@ -18,6 +18,27 @@ import { KITCHEN_FORMAT_OPTIONS, type KitchenFormat } from '../../lib/kitchenFor
 import { isValidUpiId, normalizeUpiId } from '../../lib/upiValidation';
 import { EnvironmentConfig } from '../../config/environment';
 
+function parseKitchenCoordinates(
+  latitude: string,
+  longitude: string,
+): { lat: number; lng: number } | null {
+  if (!latitude.trim() || !longitude.trim()) return null;
+  const lat = Number(latitude);
+  const lng = Number(longitude);
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180 ||
+    (lat === 0 && lng === 0)
+  ) {
+    return null;
+  }
+  return { lat, lng };
+}
+
 const OwnerSettings: React.FC = () => {
   const { userProfile, loading: authLoading } = useAuth();
   const { loading: tenantLoading } = useTenant();
@@ -152,6 +173,22 @@ const OwnerSettings: React.FC = () => {
       }
     }
 
+    const kitchenCoordinates = parseKitchenCoordinates(formData.lat, formData.lng);
+    if (activeTab === 'location' && !kitchenCoordinates) {
+      toast.error('Enter valid kitchen latitude and longitude before saving. Auto-detect or verify both coordinates.');
+      return;
+    }
+
+    // When a non-location tab is saved, do not overwrite good stored coordinates
+    // with 0,0 if an older/partially configured tenant has blank form fields.
+    const locationPayload: Record<string, unknown> = {
+      address: formData.address,
+      city: formData.city,
+      state: formData.state,
+      pincode: formData.pincode,
+      ...(kitchenCoordinates ?? {}),
+    };
+
     setSaving(true);
     try {
       await updateOwnerStorefront(tenantId, {
@@ -162,14 +199,7 @@ const OwnerSettings: React.FC = () => {
         branding: { logoUrl: formData.logoUrl },
         dietaryPreference: formData.dietaryPreference,
         features: { subscriptionEnabled: formData.subscriptionEnabled, posEnabled: formData.posEnabled },
-        location: {
-          address: formData.address,
-          city: formData.city,
-          state: formData.state,
-          pincode: formData.pincode,
-          lat: Number(formData.lat) || 0,
-          lng: Number(formData.lng) || 0,
-        },
+        location: locationPayload,
         deliveryConfig: {
           enabled: true,
           freeRadius: Number(formData.freeRadius),

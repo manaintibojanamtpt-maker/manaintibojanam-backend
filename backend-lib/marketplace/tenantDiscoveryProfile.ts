@@ -5,6 +5,7 @@ import {
   resolveStoreTiming,
 } from './tenantProjectionHelpers.js';
 import { isConsumerListedTenant } from './marketplaceVisibility.js';
+import { isValidTenantCoordinatePair } from './tenantLocation.js';
 
 export const TENANT_DISCOVERY_PROFILE_VERSION = '1.0' as const;
 
@@ -56,7 +57,10 @@ export function projectTenantDiscoveryProfile(input: {
   const visible = isConsumerListedTenant(input.raw, input.tenantId);
 
   let location: TenantDiscoveryProfile['location'];
-  if (tenant.location && tenant.location.lat && tenant.location.lng) {
+  if (
+    tenant.location &&
+    isValidTenantCoordinatePair(tenant.location.lat, tenant.location.lng)
+  ) {
     location = {
       lat: tenant.location.lat,
       lng: tenant.location.lng,
