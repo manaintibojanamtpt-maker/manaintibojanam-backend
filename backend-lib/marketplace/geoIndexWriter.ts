@@ -3,32 +3,78 @@ import { encodeGeohashPoint, toGeohashPrefix } from '../shared/serverBundleHelpe
 import { isMarketplaceVisibleTenant } from './marketplaceVisibility.js';
 
 const GEO_INDEX_PREFIXES = [6, 5] as const;
+const FIRESTORE_BATCH_LIMIT = 400;
 
-function resolveTenantGeohash(raw: Record<string, unknown>): string | null {
+type GeoIndexMutation =
+  | { readonly type: 'delete'; readonly ref: any }
+  | { readonly type: 'set'; readonly ref: any; readonly data: Record<string, unknown> };
+
+function resolveTenantCoordinates(
+  raw: Record<string, unknown>,
+): { lat: number; lng: number } | null {
   const location = raw.location as Record<string, unknown> | undefined;
   if (!location) return null;
 
-  const stored = typeof location.geohash === 'string' ? location.geohash.trim().toLowerCase() : '';
-  if (stored) return stored;
+  const lat = typeof location.lat === 'string' && location.lat.trim() === ''
+    ? Number.NaN
+    : Number(location.lat);
+  const lng = typeof location.lng === 'string' && location.lng.trim() === ''
+    ? Number.NaN
+    : Number(location.lng);
 
-  const lat = Number(location.lat);
-  const lng = Number(location.lng);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180 ||
+    (lat === 0 && lng === 0)
+  ) {
     return null;
   }
 
-  const encoded = encodeGeohashPoint({ lat, lng }, 7);
+  return { lat, lng };
+}
+
+/**
+ * Always derive the index from the current coordinate pair.
+ * tenants.location.geohash can be stale when older owner clients update only
+ * lat/lng, so it must never be treated as authoritative.
+ */
+function resolveTenantGeohash(
+  raw: Record<string, unknown>,
+  coordinates: { lat: number; lng: number },
+): string | null {
+  const encoded = encodeGeohashPoint(coordinates, 7);
   return encoded.ok ? encoded.value.toLowerCase() : null;
+}
+
+async function commitGeoIndexMutations(
+  db: Firestore,
+  mutations: readonly GeoIndexMutation[],
+): Promise<void> {
+  for (let offset = 0; offset < mutations.length; offset += FIRESTORE_BATCH_LIMIT) {
+    const batch = db.batch();
+    for (const mutation of mutations.slice(offset, offset + FIRESTORE_BATCH_LIMIT)) {
+      if (mutation.type === 'delete') {
+        batch.delete(mutation.ref);
+      } else {
+        batch.set(mutation.ref, mutation.data, { merge: true });
+      }
+    }
+    await batch.commit();
+  }
 }
 
 export async function removeTenantGeoIndexEntries(db: Firestore, tenantId: string): Promise<void> {
   const snapshot = await db.collection('geoIndex').where('tenantId', '==', tenantId).get();
   if (snapshot.empty) return;
-  const batch = db.batch();
-  for (const doc of snapshot.docs) {
-    batch.delete(doc.ref);
-  }
-  await batch.commit();
+
+  await commitGeoIndexMutations(
+    db,
+    snapshot.docs.map((doc) => ({ type: 'delete' as const, ref: doc.ref })),
+  );
 }
 
 export async function syncTenantGeoIndexEntry(
@@ -42,28 +88,45 @@ export async function syncTenantGeoIndexEntry(
     return;
   }
 
-  const geohash = resolveTenantGeohash(raw);
+  const coordinates = resolveTenantCoordinates(raw);
+  if (!coordinates) {
+    await removeTenantGeoIndexEntries(db, tenantId);
+    return;
+  }
+
+  const geohash = resolveTenantGeohash(raw, coordinates);
   if (!geohash) {
     await removeTenantGeoIndexEntries(db, tenantId);
     return;
   }
 
-  const location = raw.location as Record<string, unknown>;
-  const lat = Number(location.lat);
-  const lng = Number(location.lng);
   const slug = typeof raw.slug === 'string' ? raw.slug : tenantId;
   const name = typeof raw.name === 'string' ? raw.name : slug;
+  const prefixes = [...new Set(
+    GEO_INDEX_PREFIXES
+      .map((precision) => toGeohashPrefix(geohash, precision))
+      .filter((prefix): prefix is string => Boolean(prefix)),
+  )];
+  const desiredDocumentIds = new Set(prefixes.map((prefix) => `${prefix}_${tenantId}`));
 
-  const prefixes = GEO_INDEX_PREFIXES
-    .map((precision) => toGeohashPrefix(geohash, precision))
-    .filter((prefix): prefix is string => Boolean(prefix));
+  // Remove entries from the previous kitchen location before/while writing
+  // the new prefixes. Without this, moved kitchens can remain discoverable
+  // near their old coordinates and fail to appear around their new location.
+  const existing = await db.collection('geoIndex').where('tenantId', '==', tenantId).get();
+  const mutations: GeoIndexMutation[] = [];
 
-  const batch = db.batch();
+  for (const doc of existing.docs) {
+    if (!desiredDocumentIds.has(doc.id)) {
+      mutations.push({ type: 'delete', ref: doc.ref });
+    }
+  }
+
   for (const prefix of prefixes) {
     const docId = `${prefix}_${tenantId}`;
-    batch.set(
-      db.collection('geoIndex').doc(docId),
-      {
+    mutations.push({
+      type: 'set',
+      ref: db.collection('geoIndex').doc(docId),
+      data: {
         geohashPrefix: prefix,
         geohash,
         branchId: tenantId,
@@ -71,11 +134,11 @@ export async function syncTenantGeoIndexEntry(
         status: 'active',
         name,
         slug,
-        coordinates: { lat, lng },
+        coordinates,
         updatedAt: fieldValue.serverTimestamp(),
       },
-      { merge: true },
-    );
+    });
   }
-  await batch.commit();
+
+  await commitGeoIndexMutations(db, mutations);
 }
