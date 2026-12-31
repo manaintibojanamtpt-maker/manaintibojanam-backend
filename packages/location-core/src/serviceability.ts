@@ -25,10 +25,9 @@ export function computeDistanceKm(
   return Number((meters / 1000).toFixed(2));
 }
 
-export function computeServiceability(
+export function computeServiceabilityForDistance(
   config: KitchenDeliveryConfig,
-  lat: number,
-  lng: number,
+  distanceKm: number,
 ): Serviceability {
   if (!Number.isFinite(config.kitchenLat) || !Number.isFinite(config.kitchenLng)) {
     return {
@@ -40,8 +39,6 @@ export function computeServiceability(
       reason: 'NO_KITCHEN_COORDS',
     };
   }
-
-  const distanceKm = computeDistanceKm(config.kitchenLat, config.kitchenLng, lat, lng);
 
   if (distanceKm > config.maxRadiusKm) {
     return {
@@ -72,6 +69,18 @@ export function computeServiceability(
     kitchenId: config.kitchenId,
     reason: 'OK',
   };
+}
+
+export function computeServiceability(
+  config: KitchenDeliveryConfig,
+  lat: number,
+  lng: number,
+): Serviceability {
+  if (!Number.isFinite(config.kitchenLat) || !Number.isFinite(config.kitchenLng)) {
+    return computeServiceabilityForDistance(config, 0);
+  }
+  const distanceKm = computeDistanceKm(config.kitchenLat, config.kitchenLng, lat, lng);
+  return computeServiceabilityForDistance(config, distanceKm);
 }
 
 export function kitchenConfigFromDeliveryConfig(

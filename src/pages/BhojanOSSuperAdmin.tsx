@@ -38,6 +38,7 @@ import toast from 'react-hot-toast';
 import { calculateTrustScore } from '../lib/trustScore';
 import { useAuth } from '../context/AuthContext';
 import { updateProfile, sendPasswordResetEmail } from 'firebase/auth';
+import { SuperAdminKitchensMap } from '../components/location/SuperAdminKitchensMap';
 import { doc, updateDoc } from 'firebase/firestore';
 import { getDb } from '../lib/firebase-db';
 import { logAuditEvent } from '../lib/audit';
@@ -1232,7 +1233,9 @@ export default function BhojanOSSuperAdmin() {
 
               {/* TENANTS CRM TAB */}
               {activeTab === 'tenants' && (
-                <Suspense fallback={<PanelFallback />}>
+                <>
+                  <SuperAdminKitchensMap tenants={tenants} />
+                  <Suspense fallback={<PanelFallback />}>
                   <TenantsCrmPanel
                     filteredTenants={filteredTenants}
                     totalTenants={tenants.length}
@@ -1247,6 +1250,7 @@ export default function BhojanOSSuperAdmin() {
                     onSeedDefault={handleSeedDefaultDatabase}
                   />
                 </Suspense>
+                </>
               )}
 
               {/* LEADS TAB */}

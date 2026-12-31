@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { forwardGeocodeWithNominatim } from '../../backend-lib/location/forwardGeocode.js';
+import { searchAddressUnified } from '../../backend-lib/location/locationIntelligenceService.js';
 
 export async function handleLocationSearch(req: Request, res: Response): Promise<void> {
   try {
@@ -7,7 +7,7 @@ export async function handleLocationSearch(req: Request, res: Response): Promise
     const limit = Number(req.query.limit ?? 5);
     const countryCodes = typeof req.query.countryCodes === 'string' ? req.query.countryCodes : 'in';
 
-    const value = await forwardGeocodeWithNominatim({ query, limit, countryCodes });
+    const value = await searchAddressUnified({ query, limit, countryCodes });
     res.json({ ok: true, value });
   } catch (error: unknown) {
     const status = (error as { statusCode?: number }).statusCode ?? 500;

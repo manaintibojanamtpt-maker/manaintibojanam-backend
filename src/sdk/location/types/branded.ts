@@ -17,13 +17,14 @@ export type CoordinateSource = 'map_pin' | 'gps' | 'geocode' | 'manual';
 
 export type DistanceUnit = 'km' | 'm';
 
-export type GeocodingProviderKind = 'nominatim' | 'local' | 'cache' | 'stub';
+export type GeocodingProviderKind = 'google_maps' | 'nominatim' | 'local' | 'cache' | 'stub';
 
 export type BrowserLocationProviderKind = 'browser' | 'stub';
 
-export type MapProviderKind = 'maplibre' | 'stub';
+export type MapProviderKind = 'google_maps' | 'maplibre' | 'stub';
 
 export type LocationProviderKind =
+  | 'google_maps'
   | 'nominatim'
   | 'browser'
   | 'cache'

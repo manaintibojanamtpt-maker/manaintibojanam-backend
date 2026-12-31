@@ -39,7 +39,7 @@ export type Serviceability = {
 export type AddressPrecision = 'exact' | 'nearby' | 'approx';
 
 export type DeliveryAddressMeta = {
-  provider: 'nominatim';
+  provider: 'google_maps' | 'nominatim';
   precision: AddressPrecision;
   cacheKey?: string;
   geohash?: string;
