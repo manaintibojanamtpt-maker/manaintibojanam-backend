@@ -22,6 +22,7 @@
 import express from 'express';
 import cors from 'cors';
 import bodyParser from 'body-parser';
+import { registerLocationRoutes } from './backend-lib/location/registerLocationRoutes.js';
 import { registerVoiceAgentToolsRoutes } from './backend-lib/voice/voiceAgentTools.js';
 
 const app = express();
@@ -125,6 +126,9 @@ registerVoiceAgentToolsRoutes(app, {
     'check_delivery_serviceability',
   ],
 });
+
+// Register Location Intelligence routes
+registerLocationRoutes(app);
 
 // 404 Handler for unregistered routes
 app.use((_req, res) => {
