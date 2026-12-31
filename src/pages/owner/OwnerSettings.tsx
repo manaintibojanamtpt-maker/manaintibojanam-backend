@@ -17,6 +17,7 @@ import OwnerFestivalOffersPanel from '../../components/owner/OwnerFestivalOffers
 import { KITCHEN_FORMAT_OPTIONS, type KitchenFormat } from '../../lib/kitchenFormat';
 import { isValidUpiId, normalizeUpiId } from '../../lib/upiValidation';
 import { EnvironmentConfig } from '../../config/environment';
+import { isValidKitchenCoord, KitchenLocationZoneMap } from '../../components/location/KitchenLocationZoneMap';
 
 function parseKitchenCoordinates(
   latitude: string,
@@ -188,7 +189,6 @@ const OwnerSettings: React.FC = () => {
       pincode: formData.pincode,
       ...(kitchenCoordinates ?? {}),
     };
-
     setSaving(true);
     try {
       await updateOwnerStorefront(tenantId, {
@@ -725,6 +725,25 @@ const OwnerSettings: React.FC = () => {
                         <input type="text" required value={formData.lng} onChange={(e) => setFormData({ ...formData, lng: e.target.value })} className="block w-full px-4 py-2 bg-[#0a0a0a] border border-white/10 rounded-lg text-white focus:ring-2 focus:ring-[#FF6B00]" placeholder="73.8567" />
                       </div>
                     </div>
+
+                    <KitchenLocationZoneMap
+                      lat={Number.isFinite(Number(formData.lat)) && formData.lat !== '' ? Number(formData.lat) : null}
+                      lng={Number.isFinite(Number(formData.lng)) && formData.lng !== '' ? Number(formData.lng) : null}
+                      freeRadiusKm={Number(formData.freeRadius) || 0}
+                      paidRadiusKm={Number(formData.paidRadius) || 0}
+                      maxRadiusKm={Number(formData.maxRadius) || 0}
+                      onLocationPicked={(next) => {
+                        setFormData((prev) => ({
+                          ...prev,
+                          lat: String(next.lat),
+                          lng: String(next.lng),
+                          address: next.address ?? prev.address,
+                          city: next.city ?? prev.city,
+                          state: next.state ?? prev.state,
+                          pincode: next.pincode ?? prev.pincode,
+                        }));
+                      }}
+                    />
                   </div>
                 </div>
 

@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { reverseGeocode } from '../../backend-lib/location/reverseGeocode.js';
+import { reverseGeocodeUnified } from '../../backend-lib/location/locationIntelligenceService.js';
 
 export async function handleLocationReverse(req: Request, res: Response): Promise<void> {
   try {
@@ -7,7 +7,7 @@ export async function handleLocationReverse(req: Request, res: Response): Promis
     const lng = Number(req.query.lng);
     const language = typeof req.query.language === 'string' ? req.query.language : undefined;
 
-    const value = await reverseGeocode({ lat, lng, language });
+    const value = await reverseGeocodeUnified({ lat, lng, language });
     res.json({ ok: true, value });
   } catch (error: unknown) {
     const status = (error as { statusCode?: number }).statusCode ?? 500;
