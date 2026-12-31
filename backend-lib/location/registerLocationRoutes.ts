@@ -2,6 +2,7 @@ import type { Express } from 'express';
 import type { Firestore } from 'firebase-admin/firestore';
 import { handleLocationAutocomplete } from '../../api/location/autocomplete.js';
 import { handleLocationConfig } from '../../api/location/config.js';
+import { handleLocationExpressInterest } from '../../api/location/expressInterest.js';
 import { handleLocationPlaceDetails } from '../../api/location/placeDetails.js';
 import { handleLocationReverse } from '../../api/location/reverse.js';
 import { handleLocationRoute, handleLocationRouteMatrix } from '../../api/location/route.js';
@@ -42,6 +43,10 @@ export function registerLocationRoutes(app: Express, db?: Firestore): void {
 
   app.post(`${prefix}/serviceability`, (req, res) => {
     void handleLocationServiceability(req, res, db);
+  });
+
+  app.post(`${prefix}/express-interest`, (req, res) => {
+    void handleLocationExpressInterest(req, res, db);
   });
 
   app.get(`${prefix}/usage`, (req, res) => {

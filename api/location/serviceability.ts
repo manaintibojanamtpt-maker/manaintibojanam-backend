@@ -2,7 +2,7 @@ import type { Request, Response } from 'express';
 import type { Firestore } from 'firebase-admin/firestore';
 import { loadTenantBySlug } from '../../backend-lib/marketplace/marketplaceTenantLoader.js';
 import {
-  checkLocationServiceability,
+  checkLocationServiceabilityAuthoritative,
   toMarketplaceServiceabilityResult,
 } from '../../backend-lib/location/serviceability.js';
 
@@ -53,7 +53,7 @@ export async function handleLocationServiceability(
 
     const prepTime = Number(deliveryConfig?.prepTime ?? 25);
 
-    const serviceability = checkLocationServiceability({
+    const serviceability = await checkLocationServiceabilityAuthoritative({
       lat: Number(body.lat),
       lng: Number(body.lng),
       kitchenId,

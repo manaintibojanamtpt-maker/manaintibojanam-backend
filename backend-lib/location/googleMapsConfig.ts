@@ -35,7 +35,7 @@ export function getGoogleMapsFeatureFlags(
 }
 
 export function getGoogleMapsServerApiKey(env: NodeJS.ProcessEnv = process.env): string {
-  return String(env.GMAPS_SERVER_API_KEY || env.GOOGLE_MAPS_SERVER_API_KEY || '').trim();
+  return String(env.GOOGLE_MAPS_SERVER_API_KEY || env.GMAPS_SERVER_API_KEY || '').trim();
 }
 
 export function getGoogleMapsDiagnostics(

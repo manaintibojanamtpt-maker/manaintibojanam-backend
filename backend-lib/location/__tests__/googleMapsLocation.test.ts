@@ -1,7 +1,11 @@
 import { beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { clearReverseGeocodeCache } from '../cache.js';
-import { getGoogleMapsDiagnostics, isValidLatLng } from '../googleMapsConfig.js';
+import {
+  getGoogleMapsDiagnostics,
+  getGoogleMapsServerApiKey,
+  isValidLatLng,
+} from '../googleMapsConfig.js';
 import {
   clearGoogleMapsCaches,
   computeGoogleRoute,
@@ -13,7 +17,11 @@ import {
   computeRouteUnified,
   reverseGeocodeUnified,
 } from '../locationIntelligenceService.js';
-import { checkLocationServiceability } from '../serviceability.js';
+import {
+  checkLocationServiceability,
+  checkLocationServiceabilityAuthoritative,
+  toMarketplaceServiceabilityResult,
+} from '../serviceability.js';
 import { getLocationUsageReport, resetLocationUsageReport } from '../usageTracker.js';
 
 describe('Google Maps Location Intelligence', () => {
@@ -24,20 +32,23 @@ describe('Google Maps Location Intelligence', () => {
     delete process.env.GOOGLE_PLACES_ENABLED;
     delete process.env.GOOGLE_ROUTES_ENABLED;
     delete process.env.GMAPS_SERVER_API_KEY;
+    delete process.env.GOOGLE_MAPS_SERVER_API_KEY;
   });
 
-  it('validates coordinates and never exposes API keys in diagnostics', () => {
+  it('reads GOOGLE_MAPS_SERVER_API_KEY, validates coords, and never exposes secrets', () => {
     assert.equal(isValidLatLng(18.5362, 73.894), true);
     assert.equal(isValidLatLng(0, 0), false);
     assert.equal(isValidLatLng(91, 73), false);
     assert.equal(isValidLatLng(Number.NaN, 73), false);
 
-    process.env.GMAPS_SERVER_API_KEY = 'secret-test-key-value';
+    process.env.GOOGLE_MAPS_SERVER_API_KEY = 'secret-render-prod-key';
     process.env.GOOGLE_PLACES_ENABLED = 'true';
+    assert.equal(getGoogleMapsServerApiKey(), 'secret-render-prod-key');
     const diag = getGoogleMapsDiagnostics();
     assert.equal(diag.serverKeyConfigured, true);
     assert.equal(diag.primaryProvider, 'google_maps');
-    assert.equal(JSON.stringify(diag).includes('secret-test-key-value'), false);
+    assert.equal(JSON.stringify(diag).includes('secret-render-prod-key'), false);
+    assert.equal(JSON.stringify(getLocationUsageReport()).includes('secret-render-prod-key'), false);
   });
 
   it('uses Places Autocomplete (New) with sessionToken and falls back to Nominatim on failure', async () => {
@@ -216,7 +227,7 @@ describe('Google Maps Location Intelligence', () => {
     assert.equal(res.text.pincode, '411001');
   });
 
-  it('preserves existing Haversine delivery serviceability rules', () => {
+  it('uses Google Routes road distance as authoritative delivery-fee calculation and exposes Coming Soon when unserviceable', async () => {
     const svc = checkLocationServiceability({
       lat: 18.5362,
       lng: 73.894,
@@ -227,5 +238,52 @@ describe('Google Maps Location Intelligence', () => {
     });
     assert.equal(svc.isServiceable, true);
     assert.equal(svc.deliveryFee, 30);
+
+    process.env.GOOGLE_MAPS_SERVER_API_KEY = 'secret-render-prod-key';
+    process.env.GOOGLE_ROUTES_ENABLED = 'true';
+    // Road distance = 6.2 km -> exceeds paidRadius (5), within maxRadius (8) -> baseFee(30) + ceil(1.2)*10 = 50
+    const authSvc = await checkLocationServiceabilityAuthoritative(
+      {
+        lat: 18.5362,
+        lng: 73.894,
+        kitchenId: 'inti-bojanam',
+        kitchenLat: 18.5204,
+        kitchenLng: 73.8567,
+        deliveryConfig: { freeRadius: 2, paidRadius: 5, maxRadius: 8, baseFee: 30, perKmCharge: 10 },
+      },
+      async () =>
+        new Response(
+          JSON.stringify({
+            routes: [{ distanceMeters: 6200, duration: '1080s', polyline: { encodedPolyline: 'poly' } }],
+          }),
+          { status: 200 },
+        ),
+    );
+    assert.equal(authSvc.calculationMethod, 'google_routes');
+    assert.equal(authSvc.distanceKm, 6.2);
+    assert.equal(authSvc.deliveryFee, 50);
+
+    // Beyond maxRadius -> unserviceable + Coming Soon + Express Interest endpoint
+    const outOfRange = await checkLocationServiceabilityAuthoritative(
+      {
+        lat: 18.5362,
+        lng: 73.894,
+        kitchenId: 'inti-bojanam',
+        kitchenLat: 18.5204,
+        kitchenLng: 73.8567,
+        deliveryConfig: { freeRadius: 2, paidRadius: 5, maxRadius: 8, baseFee: 30, perKmCharge: 10 },
+      },
+      async () =>
+        new Response(
+          JSON.stringify({
+            routes: [{ distanceMeters: 11200, duration: '1800s', polyline: { encodedPolyline: 'poly2' } }],
+          }),
+          { status: 200 },
+        ),
+    );
+    assert.equal(outOfRange.isServiceable, false);
+    const mpOut = toMarketplaceServiceabilityResult(outOfRange, 25);
+    assert.equal(mpOut.comingSoon, true);
+    assert.equal(mpOut.expressInterestEndpoint, '/api/location/express-interest');
   });
 });
