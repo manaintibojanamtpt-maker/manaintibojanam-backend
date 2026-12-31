@@ -50,6 +50,6 @@ export function registerLocationRoutes(app: Express, db?: Firestore): void {
   });
 
   app.get(`${prefix}/usage`, (req, res) => {
-    handleLocationUsage(req, res);
+    void handleLocationUsage(req, res);
   });
 }

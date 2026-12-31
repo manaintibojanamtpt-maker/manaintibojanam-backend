@@ -1,7 +1,11 @@
 import type { Request, Response } from 'express';
 import { getPlaceDetailsUnified } from '../../backend-lib/location/locationIntelligenceService.js';
+import { enforceLocationRateLimit } from '../../backend-lib/location/locationSecurity.js';
 
 export async function handleLocationPlaceDetails(req: Request, res: Response): Promise<void> {
+  if (!enforceLocationRateLimit(req, res, 'place_details', 40, 60_000)) {
+    return;
+  }
   try {
     const placeId = String(req.query.placeId ?? '').trim();
     if (!placeId) {

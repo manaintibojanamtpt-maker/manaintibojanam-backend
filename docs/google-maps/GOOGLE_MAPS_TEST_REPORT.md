@@ -7,9 +7,9 @@
 ## 1. Automated Test & Build Results
 
 ### A. Backend & BhojanOS (`wt-gmaps-backend`, `feat/google-maps-platform-integration`)
-- **Hardened Location Tests (`node --import tsx --test backend-lib/location/__tests__/googleMapsLocation.test.ts backend-lib/location/__tests__/reverseGeocode.test.ts backend-lib/location/__tests__/serviceability.test.ts`):** **12/12 passed** (`0` failed, `0` skipped)
-  - Confirms no persistent caching of Place Details or Routes responses (in-flight deduplication only), minimal `X-Goog-FieldMask`, no Nominatim live autocomplete fallback (`provider: 'unavailable'`, `manualEntryRequired: true`), and preserved Haversine delivery serviceability rules.
-- **Full Backend Unit Suite (`npm run test:unit`):** **415/415 passed** across `107` suites (`0` failed, `0` skipped).
+- **Hardened Location Tests (`node --import tsx --test backend-lib/location/__tests__/googleMapsLocation.test.ts backend-lib/location/__tests__/reverseGeocode.test.ts backend-lib/location/__tests__/serviceability.test.ts`):** **15/15 passed** (`0` failed, `0` skipped)
+  - Confirms Google Routes is the only authoritative delivery-distance provider (returns retryable `503 QUOTE_UNAVAILABLE` with no Haversine delivery-fee fallback when unavailable), `TRAFFIC_UNAWARE` default SKU mode, no Nominatim fallback for Google-only autocomplete/geocoding, verified backend-only tenant config, idempotent Express Interest with consent + rate limiting, and `401` auth enforcement on `/route` & `/usage`.
+- **Full Backend Unit Suite (`npm run test:unit`):** **426/426 passed** across `109` suites (`0` failed, `0` skipped).
 - **API Security & RBAC Suite (`npm run test:api-security`):** **11/11 passed** (`0` failed; `1` optional live API probe skipped).
 - **Vite Production Build (`npx vite build`):** **Passed** (`43.40s`, `4417` modules transformed, `dist/sw.js` generated).
 

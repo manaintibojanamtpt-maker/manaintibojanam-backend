@@ -1,7 +1,11 @@
 import type { Request, Response } from 'express';
 import { autocompleteAddressUnified } from '../../backend-lib/location/locationIntelligenceService.js';
+import { enforceLocationRateLimit } from '../../backend-lib/location/locationSecurity.js';
 
 export async function handleLocationAutocomplete(req: Request, res: Response): Promise<void> {
+  if (!enforceLocationRateLimit(req, res, 'autocomplete', 40, 60_000)) {
+    return;
+  }
   try {
     const input = String(req.query.q ?? req.query.input ?? '').trim();
     if (input.length < 2) {

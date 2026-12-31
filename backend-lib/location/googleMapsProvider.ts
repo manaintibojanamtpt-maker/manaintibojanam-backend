@@ -54,6 +54,7 @@ export interface GoogleRouteResult {
 
 export interface GoogleRouteMatrixEntry {
   readonly destinationIndex: number;
+  readonly serviceable: boolean;
   readonly roadDistanceKm: number | null;
   readonly durationMinutes: number | null;
   readonly status: 'OK' | 'NOT_FOUND';
@@ -392,6 +393,7 @@ export async function computeGoogleRouteMatrix(
     origin: { lat: number; lng: number };
     destinations: ReadonlyArray<{ lat: number; lng: number }>;
     travelMode?: 'TWO_WHEELER' | 'DRIVE';
+    trafficAware?: boolean;
     apiKey: string;
   },
   fetchPort: GoogleFetchPort = defaultFetch,
@@ -415,7 +417,7 @@ export async function computeGoogleRouteMatrix(
         waypoint: { location: { latLng: { latitude: d.lat, longitude: d.lng } } },
       })),
       travelMode: params.travelMode ?? 'TWO_WHEELER',
-      routingPreference: 'TRAFFIC_AWARE',
+      routingPreference: params.trafficAware ? 'TRAFFIC_AWARE' : 'TRAFFIC_UNAWARE',
     }),
   });
 
@@ -434,6 +436,7 @@ export async function computeGoogleRouteMatrix(
 
   return (Array.isArray(rows) ? rows : []).map((row) => ({
     destinationIndex: Number(row.destinationIndex ?? 0),
+    serviceable: row.condition === 'ROUTE_EXISTS',
     roadDistanceKm:
       row.condition === 'ROUTE_EXISTS' && typeof row.distanceMeters === 'number'
         ? Number((row.distanceMeters / 1000).toFixed(2))

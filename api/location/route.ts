@@ -3,8 +3,18 @@ import {
   computeRouteMatrixUnified,
   computeRouteUnified,
 } from '../../backend-lib/location/locationIntelligenceService.js';
+import {
+  enforceLocationRateLimit,
+  requireAuthenticatedLocationCaller,
+} from '../../backend-lib/location/locationSecurity.js';
 
 export async function handleLocationRoute(req: Request, res: Response): Promise<void> {
+  if (!enforceLocationRateLimit(req, res, 'route', 20, 60_000)) {
+    return;
+  }
+  const uid = await requireAuthenticatedLocationCaller(req, res);
+  if (!uid) return;
+
   try {
     const body = (req.body ?? {}) as {
       origin?: { lat: number; lng: number };
@@ -24,7 +34,7 @@ export async function handleLocationRoute(req: Request, res: Response): Promise<
       origin: { lat: Number(body.origin.lat), lng: Number(body.origin.lng) },
       destination: { lat: Number(body.destination.lat), lng: Number(body.destination.lng) },
       travelMode: body.travelMode,
-      trafficAware: body.trafficAware,
+      trafficAware: body.trafficAware === true,
       tenantId: body.tenantId,
     });
     res.json({ ok: true, value });
@@ -39,11 +49,18 @@ export async function handleLocationRoute(req: Request, res: Response): Promise<
 }
 
 export async function handleLocationRouteMatrix(req: Request, res: Response): Promise<void> {
+  if (!enforceLocationRateLimit(req, res, 'route_matrix', 10, 60_000)) {
+    return;
+  }
+  const uid = await requireAuthenticatedLocationCaller(req, res);
+  if (!uid) return;
+
   try {
     const body = (req.body ?? {}) as {
       origin?: { lat: number; lng: number };
       destinations?: Array<{ id?: string; lat: number; lng: number }>;
       travelMode?: 'TWO_WHEELER' | 'DRIVE';
+      trafficAware?: boolean;
     };
     if (!body.origin || !Array.isArray(body.destinations) || body.destinations.length === 0) {
       res.status(400).json({
@@ -60,6 +77,7 @@ export async function handleLocationRouteMatrix(req: Request, res: Response): Pr
         lng: Number(d.lng),
       })),
       travelMode: body.travelMode,
+      trafficAware: body.trafficAware === true,
     });
     res.json({ ok: true, value });
   } catch (error: unknown) {

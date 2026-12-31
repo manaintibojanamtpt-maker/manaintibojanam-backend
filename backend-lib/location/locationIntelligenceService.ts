@@ -1,12 +1,12 @@
 /**
- * Unified Location Intelligence Service with Google Maps primary provider
- * and Nominatim / Haversine explicit fallback.
+ * Unified Location Intelligence Service — Google-only authoritative workflows
+ * (Places, Geocoding, Routes). No Nominatim fallback or Haversine routing fallback;
+ * failures return explicit retryable 503 errors so callers preserve manual entry.
  */
 
-import { computeDistanceKm } from '../../packages/location-core/src/serviceability.js';
 import type { AddressText, DeliveryAddressMeta } from '../../packages/location-core/src/types.js';
-import { getCachedReverseGeocode, setCachedReverseGeocode, toRoundedCacheKey } from './cache.js';
-import { forwardGeocodeWithNominatim, type ForwardGeocodeResult } from './forwardGeocode.js';
+import { toRoundedCacheKey } from './cache.js';
+import type { ForwardGeocodeResult } from './forwardGeocode.js';
 import {
   getGoogleMapsFeatureFlags,
   getGoogleMapsServerApiKey,
@@ -23,7 +23,7 @@ import {
   type PlacesAutocompletePrediction,
 } from './googleMapsProvider.js';
 import type { NormalizedLocationDto } from './normalizedLocation.js';
-import { reverseGeocode as reverseGeocodeNominatim, type ReverseGeocodeResult } from './reverseGeocode.js';
+import type { ReverseGeocodeResult } from './reverseGeocode.js';
 import { recordLocationUsage } from './usageTracker.js';
 
 export interface UnifiedAutocompleteResult {
@@ -34,21 +34,19 @@ export interface UnifiedAutocompleteResult {
 }
 
 export interface UnifiedReverseResult extends ReverseGeocodeResult {
-  readonly provider: 'google_maps' | 'nominatim';
+  readonly provider: 'google_maps';
   readonly normalized: NormalizedLocationDto;
 }
 
 export interface UnifiedRouteResponse {
-  readonly provider: 'google_routes' | 'haversine_fallback';
-  readonly calculationMethod: 'google_routes' | 'haversine_estimate';
-  readonly authoritativeRoad: boolean;
-  readonly roadDistanceKm: number | null;
-  readonly straightLineDistanceKm: number;
-  readonly durationMinutes: number | null;
+  readonly provider: 'google_routes';
+  readonly calculationMethod: 'google_routes';
+  readonly authoritativeRoad: true;
+  readonly roadDistanceKm: number;
+  readonly durationMinutes: number;
   readonly encodedPolyline: string | null;
   readonly trafficAware: boolean;
   readonly cached: boolean;
-  readonly fallbackReason?: string;
 }
 
 function normalizedToAddressText(norm: NormalizedLocationDto): AddressText {
@@ -109,8 +107,6 @@ export async function autocompleteAddressUnified(
     }
   }
 
-  // Nominatim Usage Policy prohibits live autocomplete; return empty predictions so UI
-  // prompts manual address entry cleanly.
   return {
     provider: 'unavailable',
     manualEntryRequired: true,
@@ -126,7 +122,10 @@ export async function getPlaceDetailsUnified(
   const apiKey = getGoogleMapsServerApiKey();
 
   if (!flags.GOOGLE_PLACES_ENABLED || !apiKey) {
-    throw Object.assign(new Error('Google Places API is not enabled on server'), { statusCode: 503 });
+    throw Object.assign(new Error('Google Places API is not enabled on server'), {
+      statusCode: 503,
+      retryable: true,
+    });
   }
 
   return getPlaceDetailsWithGoogle(
@@ -139,29 +138,29 @@ export async function searchAddressUnified(
   params: { query: string; limit?: number; countryCodes?: string },
   fetchPort?: GoogleFetchPort,
 ): Promise<ForwardGeocodeResult[]> {
-  const sanitizedQuery = params.query.replace(/\b\+?\d[\d\s-]{8,}\b/g, '').replace(/\S+@\S+\.\S+/g, '').trim();
+  const sanitizedQuery = params.query
+    .replace(/\b\+?\d[\d\s-]{8,}\b/g, '')
+    .replace(/\S+@\S+\.\S+/g, '')
+    .trim();
   const flags = getGoogleMapsFeatureFlags();
   const apiKey = getGoogleMapsServerApiKey();
 
-  if (flags.GOOGLE_PLACES_ENABLED && apiKey) {
-    try {
-      const results = await forwardGeocodeWithGoogle(
-        { query: sanitizedQuery || params.query, country: params.countryCodes || 'IN', apiKey },
-        fetchPort,
-      );
-      if (results.length > 0) {
-        return results.slice(0, params.limit ?? 5).map((r) => ({
-          lat: r.coordinates.lat,
-          lng: r.coordinates.lng,
-          displayName: r.formattedAddress,
-        }));
-      }
-    } catch {
-      recordLocationUsage('geocoding_forward', 'fallback');
-    }
+  if (!flags.GOOGLE_PLACES_ENABLED || !apiKey) {
+    throw Object.assign(new Error('Google Geocoding is unavailable; enter address manually'), {
+      statusCode: 503,
+      retryable: true,
+    });
   }
 
-  return forwardGeocodeWithNominatim({ ...params, query: sanitizedQuery || params.query }, fetchPort);
+  const results = await forwardGeocodeWithGoogle(
+    { query: sanitizedQuery || params.query, country: params.countryCodes || 'IN', apiKey },
+    fetchPort,
+  );
+  return results.slice(0, params.limit ?? 5).map((r) => ({
+    lat: r.coordinates.lat,
+    lng: r.coordinates.lng,
+    displayName: r.formattedAddress,
+  }));
 }
 
 export async function reverseGeocodeUnified(
@@ -172,64 +171,34 @@ export async function reverseGeocodeUnified(
     throw Object.assign(new Error('Valid lat and lng are required'), { statusCode: 400 });
   }
 
-  const cacheKey = toRoundedCacheKey(params.lat, params.lng);
   const flags = getGoogleMapsFeatureFlags();
   const apiKey = getGoogleMapsServerApiKey();
 
-  if (flags.GOOGLE_PLACES_ENABLED && apiKey) {
-    try {
-      const norm = await reverseGeocodeWithGoogle({ ...params, apiKey }, fetchPort);
-      const text = normalizedToAddressText(norm);
-      const meta: DeliveryAddressMeta = {
-        provider: 'google_maps',
-        precision: 'exact',
-        cacheKey,
-        placeId: norm.placeId ?? undefined,
-        capturedAt: Date.now(),
-      };
-      return {
-        provider: 'google_maps',
-        text,
-        meta,
-        displayLabel: text.shortLabel,
-        cacheKey,
-        normalized: norm,
-      };
-    } catch {
-      recordLocationUsage('geocoding_reverse', 'fallback');
-    }
+  if (!flags.GOOGLE_PLACES_ENABLED || !apiKey) {
+    throw Object.assign(new Error('Google Reverse Geocoding is unavailable; enter address manually'), {
+      statusCode: 503,
+      retryable: true,
+    });
   }
 
-  const cached = getCachedReverseGeocode<UnifiedReverseResult>(cacheKey);
-  if (cached) {
-    recordLocationUsage('geocoding_reverse', 'hit');
-    return cached;
-  }
-
-  const nom = await reverseGeocodeNominatim(params, fetchPort);
-  const normalized: NormalizedLocationDto = {
-    placeId: nom.meta.placeId ? String(nom.meta.placeId) : null,
-    formattedAddress: nom.text.formatted,
-    coordinates: { lat: params.lat, lng: params.lng },
-    addressComponents: {
-      flat: nom.text.flat ?? '',
-      building: nom.text.building ?? '',
-      street: nom.text.road ?? '',
-      area: nom.text.area ?? nom.text.suburb ?? '',
-      landmark: nom.text.landmark ?? '',
-      city: nom.text.city ?? '',
-      district: nom.text.district ?? '',
-      state: nom.text.state ?? '',
-      pincode: nom.text.pincode ?? '',
-      country: nom.text.country ?? 'India',
-    },
-    source: 'nominatim',
-    accuracyMeters: null,
-    verified: false,
-    updatedAt: new Date().toISOString(),
+  const cacheKey = toRoundedCacheKey(params.lat, params.lng);
+  const norm = await reverseGeocodeWithGoogle({ ...params, apiKey }, fetchPort);
+  const text = normalizedToAddressText(norm);
+  const meta: DeliveryAddressMeta = {
+    provider: 'google_maps',
+    precision: 'exact',
+    cacheKey,
+    placeId: norm.placeId ?? undefined,
+    capturedAt: Date.now(),
   };
-
-  return { ...nom, provider: 'nominatim', normalized };
+  return {
+    provider: 'google_maps',
+    text,
+    meta,
+    displayLabel: text.shortLabel,
+    cacheKey,
+    normalized: norm,
+  };
 }
 
 export async function computeRouteUnified(
@@ -242,56 +211,32 @@ export async function computeRouteUnified(
   },
   fetchPort?: GoogleFetchPort,
 ): Promise<UnifiedRouteResponse> {
-  if (!isValidLatLng(params.origin.lat, params.origin.lng) || !isValidLatLng(params.destination.lat, params.destination.lng)) {
-    throw Object.assign(new Error('Valid origin and destination coordinates are required'), { statusCode: 400 });
+  if (
+    !isValidLatLng(params.origin.lat, params.origin.lng) ||
+    !isValidLatLng(params.destination.lat, params.destination.lng)
+  ) {
+    throw Object.assign(new Error('Valid origin and destination coordinates are required'), {
+      statusCode: 400,
+    });
   }
-
-  const straightLineDistanceKm = computeDistanceKm(
-    params.origin.lat,
-    params.origin.lng,
-    params.destination.lat,
-    params.destination.lng,
-  );
 
   const flags = getGoogleMapsFeatureFlags();
   const apiKey = getGoogleMapsServerApiKey();
 
-  if (flags.GOOGLE_ROUTES_ENABLED && apiKey) {
-    try {
-      const route = await computeGoogleRoute({ ...params, apiKey }, fetchPort);
-      return {
-        ...route,
-        authoritativeRoad: true,
-        straightLineDistanceKm,
-      };
-    } catch (error) {
-      recordLocationUsage('routes_compute', 'fallback');
-      return {
-        provider: 'haversine_fallback',
-        calculationMethod: 'haversine_estimate',
-        authoritativeRoad: false,
-        roadDistanceKm: null,
-        straightLineDistanceKm,
-        durationMinutes: null,
-        encodedPolyline: null,
-        trafficAware: false,
-        cached: false,
-        fallbackReason: error instanceof Error ? error.message : 'Google Routes unavailable',
-      };
-    }
+  if (!flags.GOOGLE_ROUTES_ENABLED || !apiKey) {
+    throw Object.assign(new Error('Delivery route service is unavailable. Please retry.'), {
+      statusCode: 503,
+      retryable: true,
+    });
   }
 
+  const route = await computeGoogleRoute(
+    { ...params, trafficAware: params.trafficAware === true, apiKey },
+    fetchPort,
+  );
   return {
-    provider: 'haversine_fallback',
-    calculationMethod: 'haversine_estimate',
-    authoritativeRoad: false,
-    roadDistanceKm: null,
-    straightLineDistanceKm,
-    durationMinutes: null,
-    encodedPolyline: null,
-    trafficAware: false,
-    cached: false,
-    fallbackReason: 'GOOGLE_ROUTES_ENABLED is false or server key not configured',
+    ...route,
+    authoritativeRoad: true,
   };
 }
 
@@ -300,6 +245,7 @@ export async function computeRouteMatrixUnified(
     origin: { lat: number; lng: number };
     destinations: ReadonlyArray<{ id?: string; lat: number; lng: number }>;
     travelMode?: 'TWO_WHEELER' | 'DRIVE';
+    trafficAware?: boolean;
   },
   fetchPort?: GoogleFetchPort,
 ) {
@@ -307,40 +253,32 @@ export async function computeRouteMatrixUnified(
   const flags = getGoogleMapsFeatureFlags();
   const apiKey = getGoogleMapsServerApiKey();
 
-  if (flags.GOOGLE_ROUTES_ENABLED && apiKey) {
-    try {
-      const rows = await computeGoogleRouteMatrix(
-        { origin: params.origin, destinations: shortlist, travelMode: params.travelMode, apiKey },
-        fetchPort,
-      );
-      return rows.map((r) => ({
-        id: shortlist[r.destinationIndex]?.id ?? String(r.destinationIndex),
-        destinationIndex: r.destinationIndex,
-        provider: 'google_routes' as const,
-        calculationMethod: 'google_routes' as const,
-        authoritativeRoad: r.status === 'OK',
-        roadDistanceKm: r.roadDistanceKm,
-        durationMinutes: r.durationMinutes,
-        straightLineDistanceKm: computeDistanceKm(
-          params.origin.lat,
-          params.origin.lng,
-          shortlist[r.destinationIndex]!.lat,
-          shortlist[r.destinationIndex]!.lng,
-        ),
-      }));
-    } catch {
-      recordLocationUsage('routes_matrix', 'fallback');
-    }
+  if (!flags.GOOGLE_ROUTES_ENABLED || !apiKey) {
+    throw Object.assign(new Error('Route Matrix service is unavailable. Please retry.'), {
+      statusCode: 503,
+      retryable: true,
+    });
   }
 
-  return shortlist.map((dest, idx) => ({
-    id: dest.id ?? String(idx),
-    destinationIndex: idx,
-    provider: 'haversine_fallback' as const,
-    calculationMethod: 'haversine_estimate' as const,
-    authoritativeRoad: false,
-    roadDistanceKm: null,
-    durationMinutes: null,
-    straightLineDistanceKm: computeDistanceKm(params.origin.lat, params.origin.lng, dest.lat, dest.lng),
+  const rows = await computeGoogleRouteMatrix(
+    {
+      origin: params.origin,
+      destinations: shortlist,
+      travelMode: params.travelMode,
+      trafficAware: params.trafficAware === true,
+      apiKey,
+    },
+    fetchPort,
+  );
+
+  return rows.map((r) => ({
+    id: shortlist[r.destinationIndex]?.id ?? String(r.destinationIndex),
+    destinationIndex: r.destinationIndex,
+    serviceable: r.status === 'OK',
+    provider: 'google_routes' as const,
+    calculationMethod: 'google_routes' as const,
+    authoritativeRoad: r.status === 'OK',
+    roadDistanceKm: r.roadDistanceKm,
+    durationMinutes: r.durationMinutes,
   }));
 }
