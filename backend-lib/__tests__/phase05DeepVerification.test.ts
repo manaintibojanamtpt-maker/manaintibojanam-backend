@@ -30,6 +30,16 @@ function createInMemoryFirestoreMock() {
             },
           };
         },
+        where(field: string, operator: string, value: unknown) {
+          return {
+            async get() {
+              const docs = [...col.entries()]
+                .filter(([, data]) => operator === '==' && data?.[field] === value)
+                .map(([id, data]) => ({ id, data: () => data }));
+              return { docs, empty: docs.length === 0 };
+            },
+          };
+        },
       };
     },
   } as any;
@@ -70,6 +80,7 @@ async function startIsolatedBackend(options?: { allowSimulation?: boolean; apiKe
   const addr = server.address() as { port: number };
   return {
     baseUrl: `http://127.0.0.1:${addr.port}`,
+    db,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
@@ -114,6 +125,13 @@ describe('Phase 0.5 Deep Verification: Stages 3-8 & Local Mock-Provider Concurre
       });
       assert.equal(crossTenant.status, 403);
 
+      const staffWrite = await fetch(`${srv.baseUrl}/api/owner/forecasts/tenant-a/daily`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-staff-a' },
+        body: JSON.stringify({ forecast: { targetDate: '2027-01-02', expectedOrders: 5 } }),
+      });
+      assert.equal(staffWrite.status, 403, 'Tenant staff cannot write Admin SDK forecasts');
+
       for (let i = 0; i < 2; i++) {
         const save = await fetch(`${srv.baseUrl}/api/owner/forecasts/tenant-a/daily`, {
           method: 'POST',
@@ -129,6 +147,49 @@ describe('Phase 0.5 Deep Verification: Stages 3-8 & Local Mock-Provider Concurre
       assert.equal(read.status, 200);
       const body = await read.json();
       assert.equal(body.forecast.expectedOrders, 5);
+
+      await srv.db.collection('orders').doc('real-order-1').set({
+        tenantId: 'tenant-a',
+        userId: 'cust-1',
+        status: 'DELIVERED',
+        createdAt: '2027-01-02T10:00:00.000Z',
+      });
+      await srv.db.collection('orders').doc('real-order-2').set({
+        tenantId: 'tenant-a',
+        userId: 'cust-2',
+        status: 'COMPLETED',
+        createdAt: '2027-01-02T11:00:00.000Z',
+      });
+      await srv.db.collection('orders').doc('mock-order-3').set({
+        tenantId: 'tenant-a',
+        userId: 'mock_user_3',
+        status: 'DELIVERED',
+        createdAt: '2027-01-02T12:00:00.000Z',
+      });
+
+      const staffAccuracyWrite = await fetch(`${srv.baseUrl}/api/owner/forecasts/tenant-a/accuracy/2027-01-02`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-staff-a' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(staffAccuracyWrite.status, 403, 'Tenant staff cannot write forecast accuracy');
+
+      const accuracyResponse = await fetch(`${srv.baseUrl}/api/owner/forecasts/tenant-a/accuracy/2027-01-02`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-owner-a' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(accuracyResponse.status, 200);
+      const accuracyBody = await accuracyResponse.json();
+      assert.equal(accuracyBody.accuracy.actualOrders, 2);
+      assert.equal(accuracyBody.accuracy.expectedOrders, 5);
+      assert.equal(accuracyBody.accuracy.accuracyPercent, 40);
+      assert.equal(accuracyBody.accuracy.variancePercent, -60);
+
+      const accuracyDoc = await srv.db.collection('tenant_forecast_accuracy').doc('tenant-a_2027-01-02').get();
+      assert.equal(accuracyDoc.exists, true);
+      assert.equal(accuracyDoc.data().actualOrders, 2);
+      assert.equal(accuracyDoc.data().accuracyPercent, 40);
     } finally {
       await srv.close();
     }

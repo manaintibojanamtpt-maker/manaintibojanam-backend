@@ -358,6 +358,10 @@ service cloud.firestore {
       );
 
       allow create: if
+        // Apply this guard before every create branch, including POS/customer and staff paths.
+        !(request.resource.data.get('userId', null) is string &&
+          request.resource.data.get('userId', null).matches('^mock_user_.*')) &&
+        (
         /**
          * 1. BhojanOS platform create rules.
          *
@@ -379,9 +383,8 @@ service cloud.firestore {
           request.resource.data.status in ['NEW', 'ORDER_PLACED', 'PLACED', 'RECEIVED', 'DELIVERY_REQUESTED', 'PENDING'] &&
           request.resource.data.total >= 0
         ) ||
-        (isTenantStaff(tenantOf(request.resource.data)) &&
-          !(request.resource.data.userId is string &&
-            request.resource.data.userId.matches('^mock_user_.*')));
+        isTenantStaff(tenantOf(request.resource.data))
+        );
 
       allow update: if
         // POS staff update: lifecycle and operational fields only. Settlement and

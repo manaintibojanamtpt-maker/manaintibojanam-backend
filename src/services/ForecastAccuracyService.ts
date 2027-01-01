@@ -1,5 +1,6 @@
-import { collection, query, where, getDocs, doc, getDoc } from 'firebase/firestore';
-import { ForecastAccuracy, Forecast } from '../types';
+import { collection, query, where, getDocs } from 'firebase/firestore';
+import { ForecastAccuracy } from '../types';
+import { ownerApiRequest } from '../lib/ownerProvisioning';
 
 const getDbLazy = async () => {
   const { getDb } = await import('../lib/firebase-db');
@@ -7,64 +8,33 @@ const getDbLazy = async () => {
 };
 
 /**
- * Compares predicted vs actuals to track accuracy (read-only on client).
- * Persistence to `tenant_forecast_accuracy` and `tenant_forecasts` is backend-controlled via Admin SDK.
+ * Calculates and persists accuracy on the backend. The Admin SDK loads both
+ * forecast and actual order data; client input cannot forge the accuracy values.
  */
-export const calculateDailyAccuracy = async (tenantId: string, dateStr: string): Promise<ForecastAccuracy | null> => {
-  if (!tenantId || !dateStr) return null;
+export const calculateDailyAccuracy = async (
+  tenantId: string,
+  dateStr: string
+): Promise<ForecastAccuracy | null> => {
+  if (!tenantId || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
 
   try {
-    const db = await getDbLazy();
-
-    const forecastRef = doc(db, 'tenant_forecasts', `${tenantId}_daily_${dateStr}`);
-    const forecastSnap = await getDoc(forecastRef);
-
-    if (!forecastSnap.exists()) return null;
-
-    const forecast = forecastSnap.data() as Forecast;
-
-    const targetDateObj = new Date(dateStr);
-    const nextDay = new Date(targetDateObj);
-    nextDay.setDate(nextDay.getDate() + 1);
-
-    const ordersQuery = query(
-      collection(db, 'orders'),
-      where('tenantId', '==', tenantId)
+    const response = await ownerApiRequest<{ ok: boolean; accuracy: ForecastAccuracy | null }>(
+      'POST',
+      '/api/owner/forecasts/' + encodeURIComponent(tenantId) + '/accuracy/' + encodeURIComponent(dateStr),
+      {}
     );
-
-    const ordersSnap = await getDocs(ordersQuery);
-    const actualOrders = ordersSnap.docs
-      .map((d) => d.data())
-      .filter((o) => {
-        const status = typeof o?.status === 'string' ? o.status.toUpperCase() : '';
-        if (status !== 'DELIVERED' && status !== 'COMPLETED') return false;
-        if (typeof o?.userId === 'string' && o.userId.startsWith('mock_user_')) return false;
-        const created = o?.createdAt?.toDate ? o.createdAt.toDate() : new Date(o?.createdAt);
-        return !Number.isNaN(created.getTime()) && created >= targetDateObj && created < nextDay;
-      }).length;
-
-    const expected = forecast.expectedOrders || 1;
-    const errorAbs = Math.abs(actualOrders - expected);
-    const variancePercent = Math.round(((actualOrders - expected) / expected) * 100);
-    const errorPercent = Math.round((errorAbs / expected) * 100);
-
-    let accuracyPercent = 100 - errorPercent;
-    if (accuracyPercent < 0) accuracyPercent = 0;
-
-    return {
-      date: dateStr,
-      accuracyPercent,
-      variancePercent,
-      predictionError: errorAbs,
-    };
+    return response.accuracy ?? null;
   } catch (error) {
-    console.error('Error calculating forecast accuracy:', error);
+    const status = error && typeof error === 'object' ? (error as { status?: number }).status : undefined;
+    if (status !== 404) {
+      console.error('Error calculating forecast accuracy through owner API:', error);
+    }
     return null;
   }
 };
 
 /**
- * Returns a learning dampener multiplier based on historical tenant-scoped accuracy.
+ * Reads recent tenant-scoped accuracy records written by the backend.
  */
 export const getLearningDampener = async (tenantId: string): Promise<number> => {
   if (!tenantId) return 1.0;

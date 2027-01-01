@@ -40,14 +40,36 @@ describe('Phase 0 P0-1 & P2-2: Firestore Rules (Orders & Forecasts)', () => {
     await testEnv.cleanup();
   });
 
-  it('1. Blocks tenant staff from writing synthetic mock_user_* orders', async () => {
+  it('1. Blocks mock_user_* orders across every create branch, including POS', async () => {
     const staffDb = testEnv.authenticatedContext('staff-a').firestore();
+
+    await assertFails(
+      staffDb.collection('orders').doc('mock-pos-order-1').set({
+        tenantId: 'tenant-a',
+        userId: 'mock_user_pos',
+        status: 'NEW',
+        total: 250,
+        totalAmount: 250,
+      })
+    );
+
     await assertFails(
       staffDb.collection('orders').doc('mock-order-1').set({
         tenantId: 'tenant-a',
         userId: 'mock_user_0',
         status: 'DELIVERED',
         totalAmount: 250,
+      })
+    );
+
+    const mockCustomerDb = testEnv.authenticatedContext('mock_user_customer').firestore();
+    await assertFails(
+      mockCustomerDb.collection('orders').doc('mock-customer-order-1').set({
+        tenantId: 'tenant-a',
+        userId: 'mock_user_customer',
+        status: 'PLACED',
+        total: 100,
+        totalAmount: 100,
       })
     );
   });

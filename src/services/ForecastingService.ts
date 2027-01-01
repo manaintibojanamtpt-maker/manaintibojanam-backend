@@ -1,5 +1,6 @@
-import { collection, query, where, getDocs, getDoc, doc } from 'firebase/firestore';
+import { collection, query, where, getDocs } from 'firebase/firestore';
 import { Forecast } from '../types';
+import { ownerApiRequest } from '../lib/ownerProvisioning';
 import { getLearningDampener } from './ForecastAccuracyService';
 
 const getDbLazy = async () => {
@@ -126,12 +127,37 @@ export const generateDailyForecastWithStatus = async (
   }
 };
 
+export const persistDailyForecastViaBackend = async (
+  tenantId: string,
+  forecast: Forecast
+): Promise<boolean> => {
+  if (!tenantId || !forecast) return false;
+  try {
+    await ownerApiRequest<{ ok: boolean; id: string }>(
+      'POST',
+      '/api/owner/forecasts/' + encodeURIComponent(tenantId) + '/daily',
+      { forecast }
+    );
+    return true;
+  } catch (error) {
+    console.error('Failed to persist daily forecast through the owner API:', error);
+    return false;
+  }
+};
+
 export const generateDailyForecast = async (
   tenantId: string,
   injectedOrders?: any[]
 ): Promise<Forecast | null> => {
   const outcome = await generateDailyForecastWithStatus(tenantId, injectedOrders);
-  return outcome.status === 'ok' ? outcome.forecast : null;
+  if (outcome.status !== 'ok') return null;
+
+  // Injected orders are used only by deterministic tests. Production forecasts
+  // must be persisted through the authenticated backend Admin SDK route.
+  if (Array.isArray(injectedOrders)) return outcome.forecast;
+
+  const persisted = await persistDailyForecastViaBackend(tenantId, outcome.forecast);
+  return persisted ? outcome.forecast : null;
 };
 
 /**
@@ -168,14 +194,13 @@ export const persistDailyForecastViaBackend = async (
 export const getLatestForecast = async (tenantId: string, targetDate: string): Promise<Forecast | null> => {
   if (!tenantId || !targetDate) return null;
   try {
-    const db = await getDbLazy();
-    const forecastRef = doc(db, 'tenant_forecasts', `${tenantId}_daily_${targetDate}`);
-    const snapshot = await getDoc(forecastRef);
-    if (snapshot.exists()) {
-      return { id: snapshot.id, ...snapshot.data() } as Forecast;
-    }
-    return null;
+    const response = await ownerApiRequest<{ ok: boolean; forecast: Forecast | null }>(
+      'GET',
+      '/api/owner/forecasts/' + encodeURIComponent(tenantId) + '/latest?targetDate=' + encodeURIComponent(targetDate)
+    );
+    return response.forecast ?? null;
   } catch (error) {
+    console.error('Failed to load latest forecast through the owner API:', error);
     return null;
   }
 };
