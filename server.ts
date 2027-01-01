@@ -171,6 +171,7 @@ import { createServer } from "http";
 import { createVoiceTtsRoute } from "./backend-lib/api/routes/voiceTtsRoute.js";
 import { createVoiceSttRoute } from "./backend-lib/voice/voiceSttRoute.js";
 import { createAparnaVoiceRoute } from "./backend-lib/voice/aparnaVoiceRoute.js";
+import { createLiveKitTokenRoute } from "./backend-lib/voice/livekitTokenRoute.js";
 import { createJsonRawBodyMiddleware } from "./backend-lib/shared/jsonRawBodyMiddleware.js";
 import { shouldBypassTenantValidation } from "./backend-lib/shared/tenantBypassPolicy.js";
 import { registerBhojanOsVoiceRoutes } from "./backend-lib/voice/bhojanOsVoiceRoutes.js";
@@ -3971,6 +3972,28 @@ registerAiGatewayRoutes(app, {
   isQuotaError: isFirestoreQuotaError,
 });
 
+const resolveTenantForLiveKit = async (tenantIdOrSlug: string) => {
+  try {
+    let snap = await db.collection('tenants').doc(tenantIdOrSlug).get();
+    if (!snap.exists) {
+      const bySlug = await db.collection('tenants').where('slug', '==', tenantIdOrSlug).limit(1).get();
+      if (!bySlug.empty) {
+        snap = bySlug.docs[0];
+      }
+    }
+    if (!snap.exists) return { exists: false };
+    const data = snap.data() as Record<string, any>;
+    const status = typeof data?.status === 'string' ? data.status.toLowerCase() : 'active';
+    return { exists: true, tenantId: snap.id, status };
+  } catch {
+    return { exists: false, unavailable: true };
+  }
+};
+
+app.use('/api/voice', createLiveKitTokenRoute({
+  verifyFirebaseToken,
+  resolveTenant: resolveTenantForLiveKit,
+}));
 app.use('/api/voice', optionalFirebaseToken, createVoiceTtsRoute());
 app.use('/api/voice', optionalFirebaseToken, createVoiceSttRoute({ db }));
 app.use('/api/voice', createAparnaVoiceRoute({
