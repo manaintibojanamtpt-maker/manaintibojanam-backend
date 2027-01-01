@@ -208,18 +208,43 @@ export interface TokenUsageRecord {
 // In-memory telemetry buffer for audit & cost tracking
 const usageRecords: TokenUsageRecord[] = [];
 
+export class ProviderUnavailableError extends Error {
+  public readonly statusCode = 503;
+  public readonly code = 'AI_PROVIDER_UNAVAILABLE';
+  constructor(message = 'AI provider credentials are not configured.') {
+    super(message);
+    this.name = 'ProviderUnavailableError';
+  }
+}
+
+export class ProviderUpstreamError extends Error {
+  public readonly statusCode = 502;
+  public readonly code = 'AI_PROVIDER_ERROR';
+  public readonly retryable = true;
+  constructor(message = 'AI provider request failed.') {
+    super(message);
+    this.name = 'ProviderUpstreamError';
+  }
+}
+
 export class SarvamModelRouter {
   private readonly baseUrl: string;
   private readonly apiKey: string | null;
+  private readonly allowSimulation: boolean;
   private readonly roleModelMapping: Record<SarvamModelRole, string>;
 
   constructor(options?: {
     baseUrl?: string;
     apiKey?: string | null;
+    allowSimulation?: boolean;
     roleMapping?: Partial<Record<SarvamModelRole, string>>;
   }) {
     this.baseUrl = (options?.baseUrl || process.env.SARVAM_API_BASE_URL || 'https://api.sarvam.ai/v2').replace(/\/$/, '');
     this.apiKey = options?.apiKey ?? process.env.SARVAM_API_KEY ?? null;
+    const env = (process.env.NODE_ENV || '').toLowerCase();
+    const isNonTestEnv = env === 'production' || env === 'staging';
+    this.allowSimulation =
+      options?.allowSimulation ?? (!isNonTestEnv && process.env.ALLOW_AI_SIMULATION !== 'false');
 
     this.roleModelMapping = {
       VOICE_CONVERSATION:
@@ -257,13 +282,17 @@ export class SarvamModelRouter {
     return Object.values(SARVAM_MODEL_REGISTRY);
   }
 
-  public getUsageSummary() {
+  public getUsageSummary(tenantId?: string) {
     let totalInput = 0;
     let totalOutput = 0;
     let totalCost = 0;
     const byModel: Record<string, { requests: number; tokens: number; costInr: number }> = {};
 
-    for (const record of usageRecords) {
+    const scopedRecords = tenantId
+      ? usageRecords.filter((r) => r.tenantId === tenantId)
+      : usageRecords;
+
+    for (const record of scopedRecords) {
       totalInput += record.inputTokens;
       totalOutput += record.outputTokens;
       totalCost += record.estimatedCostInr;
@@ -277,7 +306,7 @@ export class SarvamModelRouter {
     }
 
     return {
-      totalRequests: usageRecords.length,
+      totalRequests: scopedRecords.length,
       totalInputTokens: totalInput,
       totalOutputTokens: totalOutput,
       totalTokens: totalInput + totalOutput,
@@ -303,10 +332,10 @@ export class SarvamModelRouter {
       endpointVersion: 'v2' as const,
     };
 
-    // Safe simulation mode if no API key is provided
+    // Fail closed when credentials are missing unless explicit test simulation is enabled
     if (!this.apiKey) {
-      if (request.strictLive) {
-        throw new Error('SARVAM_API_KEY is not configured');
+      if (request.strictLive || !this.allowSimulation) {
+        throw new ProviderUnavailableError('SARVAM_API_KEY is not configured');
       }
       return this.executeSimulationResponse(request, effectiveRole, effectiveModel, modelDef, startMs);
     }
@@ -434,11 +463,11 @@ export class SarvamModelRouter {
       }
     }
 
-    // Fallback if all attempts failed
-    if (request.strictLive) {
-      throw lastError ?? new Error('Sarvam Token Factory request failed');
+    // Fallback if all attempts failed: fail closed in production/staging or when strictLive is set
+    if (request.strictLive || !this.allowSimulation) {
+      throw new ProviderUpstreamError(lastError?.message || 'Sarvam Token Factory request failed');
     }
-    logger.error({ message: 'Sarvam Token Factory failed all attempts, invoking safe fallback', error: lastError?.message });
+    logger.error({ message: 'Sarvam Token Factory failed all attempts, invoking test-only fallback', error: lastError?.message });
     return this.executeSimulationResponse(request, effectiveRole, effectiveModel, modelDef, startMs, retryCount);
   }
 

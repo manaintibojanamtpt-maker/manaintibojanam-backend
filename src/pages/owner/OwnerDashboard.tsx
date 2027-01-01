@@ -205,9 +205,9 @@ const OwnerDashboard = () => {
 
   React.useEffect(() => {
     if (tenantInfo) {
-      setHealthScore(calculateMerchantHealth(tenantInfo, analytics || undefined, 10)); // Mocking 10 menu items for now
+      setHealthScore(calculateMerchantHealth(tenantInfo, analytics || undefined, ownerMenuCount));
     }
-  }, [tenantInfo, analytics]);
+  }, [tenantInfo, analytics, ownerMenuCount]);
 
   React.useEffect(() => {
     if (tenantInfo) {
@@ -775,7 +775,7 @@ const OwnerDashboard = () => {
                       title={rec.actionTitle}
                       insight={rec.message}
                       why={rec.category === 'Customer' ? 'Repeat and inactive customers affect weekly revenue.' : rec.category === 'Inventory' ? 'Stock-outs during peak hours lose orders.' : 'Based on your recent orders and store settings.'}
-                      expectedOutcome={rec.potentialRecovery > 0 ? `Could recover about ₹${rec.potentialRecovery.toLocaleString('en-IN')} if acted on.` : 'Improves operations and customer experience.'}
+                      expectedOutcome={rec.potentialRecovery && rec.potentialRecovery > 0 ? `Could recover about ₹${rec.potentialRecovery.toLocaleString('en-IN')} if acted on.` : 'Improves operations and customer experience.'}
                       actionLabel={rec.actionTitle}
                       tone={tone}
                       potentialValue={rec.confidenceScore ? `${rec.confidenceScore}% confidence` : undefined}

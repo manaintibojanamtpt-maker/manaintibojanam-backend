@@ -1,9 +1,13 @@
 import { Recipe, RecipeIngredient, MenuItem } from '../types';
-import { fetchOwnerRecipes, saveOwnerRecipe } from '../lib/ownerRecipesApi';
+
+export type DishRecipeResolution =
+  | { status: 'mapped'; recipe: Recipe; costStatus: 'complete' | 'missing_ingredient_cost' }
+  | { status: 'unmapped_recipe'; dishId: string; dishName: string };
 
 export const getRecipes = async (tenantId: string): Promise<Recipe[]> => {
   if (!tenantId) return [];
   try {
+    const { fetchOwnerRecipes } = await import('../lib/ownerRecipesApi');
     const response = await fetchOwnerRecipes(tenantId);
     return response.recipes ?? [];
   } catch (err) {
@@ -12,9 +16,14 @@ export const getRecipes = async (tenantId: string): Promise<Recipe[]> => {
   }
 };
 
-export const saveRecipe = async (tenantId: string, menuItemId: string, ingredients: RecipeIngredient[]): Promise<boolean> => {
+export const saveRecipe = async (
+  tenantId: string,
+  menuItemId: string,
+  ingredients: RecipeIngredient[]
+): Promise<boolean> => {
   if (!tenantId || !menuItemId) return false;
   try {
+    const { saveOwnerRecipe } = await import('../lib/ownerRecipesApi');
     await saveOwnerRecipe(tenantId, menuItemId, ingredients);
     return true;
   } catch (err) {
@@ -23,7 +32,10 @@ export const saveRecipe = async (tenantId: string, menuItemId: string, ingredien
   }
 };
 
-export const getRecipeForMenuItem = async (tenantId: string, menuItemId: string): Promise<Recipe | null> => {
+export const getRecipeForMenuItem = async (
+  tenantId: string,
+  menuItemId: string
+): Promise<Recipe | null> => {
   if (!tenantId || !menuItemId) return null;
   try {
     const recipes = await getRecipes(tenantId);
@@ -34,33 +46,31 @@ export const getRecipeForMenuItem = async (tenantId: string, menuItemId: string)
   }
 };
 
-// Fallback logic if recipes are not explicitly mapped.
-// Generates an estimated ingredient list based on item name and category.
-export const generateFallbackRecipe = (menuItem: MenuItem): Recipe => {
-  const nameStr = menuItem.name.toLowerCase();
-  const catStr = menuItem.category.toLowerCase();
-  const ingredients: RecipeIngredient[] = [];
-
-  if (nameStr.includes('biryani') || catStr.includes('rice') || nameStr.includes('rice')) {
-    ingredients.push({ ingredient: 'Rice', quantity: 200, unit: 'grams' });
-    ingredients.push({ ingredient: 'Oil', quantity: 50, unit: 'ml' });
-  }
-  
-  if (nameStr.includes('chicken') || catStr.includes('chicken')) {
-    ingredients.push({ ingredient: 'Chicken', quantity: 150, unit: 'grams' });
-  }
-
-  if (nameStr.includes('egg') || catStr.includes('egg')) {
-    ingredients.push({ ingredient: 'Eggs', quantity: 2, unit: 'pieces' });
-  }
-
-  if (nameStr.includes('paneer') || catStr.includes('paneer')) {
-    ingredients.push({ ingredient: 'Paneer', quantity: 150, unit: 'grams' });
+/**
+ * Resolves a menu item strictly against verified owner-configured recipes.
+ * Never fabricates fallback ingredients (Phase 0 P1-1).
+ */
+export const resolveMenuItemRecipe = (
+  menuItem: Pick<MenuItem, 'id' | 'name'>,
+  configuredRecipes: Recipe[]
+): DishRecipeResolution => {
+  const recipe = configuredRecipes.find(
+    (r) => r.menuItemId === menuItem.id && Array.isArray(r.ingredients) && r.ingredients.length > 0
+  );
+  if (!recipe) {
+    return {
+      status: 'unmapped_recipe',
+      dishId: menuItem.id,
+      dishName: menuItem.name,
+    };
   }
 
+  const hasMissingCost = recipe.ingredients.some(
+    (ing: any) => typeof ing?.unitCost !== 'number' || ing.unitCost < 0
+  );
   return {
-    menuItemId: menuItem.id,
-    tenantId: menuItem.tenantId || '',
-    ingredients
+    status: 'mapped',
+    recipe,
+    costStatus: hasMissingCost ? 'missing_ingredient_cost' : 'complete',
   };
 };

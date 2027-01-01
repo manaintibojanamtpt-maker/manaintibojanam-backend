@@ -720,16 +720,18 @@ export interface AIOperationsInsight {
   expectedOrders: number;
   expectedRevenue: number;
   inventoryRisk: 'Low' | 'Medium' | 'High' | 'Critical';
-  kitchenHealth: number;
+  kitchenHealth: number | null;
   confidence: 'Low' | 'Medium' | 'High';
   recommendations: string[];
 }
 
 export interface SimulationResult {
   action: string;
-  expectedOrderLift: number; // percentage
-  expectedRevenueLift: number; // percentage
-  expectedRepeatLift: number; // percentage
+  status?: 'disabled_unverified' | 'ok';
+  reason?: string;
+  expectedOrderLift: number | null; // percentage
+  expectedRevenueLift: number | null; // percentage
+  expectedRepeatLift: number | null; // percentage
 }
 
 // ==========================================

@@ -18,10 +18,10 @@ export async function launchOwnerCampaign(input: {
   tenantId: string;
   audience: string;
   couponCode: string;
-  expectedReach: number;
-  expectedOrders: number;
-  expectedRevenueLift: number;
-  confidenceScore: number;
+  expectedReach: number | null;
+  expectedOrders: number | null;
+  expectedRevenueLift: number | null;
+  confidenceScore: number | null;
 }) {
   return ownerApiRequest<{ success: boolean; id: string }>('POST', '/api/owner/campaigns', input);
 }

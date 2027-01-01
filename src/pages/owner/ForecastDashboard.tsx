@@ -7,14 +7,14 @@ import {
 } from 'lucide-react';
 import { useTenant } from '../../context/TenantContext';
 import { generateMorningBrief } from '../../services/AIOperationsManager';
-import { getLearningDampener } from '../../services/ForecastAccuracyService';
+import { calculateDailyAccuracy } from '../../services/ForecastAccuracyService';
 import { simulateScenario } from '../../services/ForecastSimulationService';
 import { AIOperationsInsight, SimulationResult } from '../../types';
 
 export default function ForecastDashboard() {
   const { tenantId } = useTenant();
   const [brief, setBrief] = useState<AIOperationsInsight | null>(null);
-  const [accuracy, setAccuracy] = useState<number>(100);
+  const [accuracy, setAccuracy] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [simLoading, setSimLoading] = useState(false);
   const [simResult, setSimResult] = useState<SimulationResult | null>(null);
@@ -25,14 +25,15 @@ export default function ForecastDashboard() {
       if (!tenantId) return;
       setLoading(true);
       try {
-        const [briefData, dampener] = await Promise.all([
+        const yesterday = new Date();
+        yesterday.setDate(yesterday.getDate() - 1);
+        const yesterdayDate = yesterday.toISOString().split('T')[0];
+        const [briefData, yesterdayAccuracy] = await Promise.all([
           generateMorningBrief(tenantId),
-          getLearningDampener(tenantId)
+          calculateDailyAccuracy(tenantId, yesterdayDate)
         ]);
         setBrief(briefData);
-        // dampen is a multiplier like 0.95 or 1.05. We'll convert it to an accuracy %.
-        const variance = Math.abs(1 - dampener) * 100;
-        setAccuracy(Math.round(100 - variance));
+        setAccuracy(yesterdayAccuracy?.accuracyPercent ?? null);
       } catch (err) {
         console.error(err);
       } finally {
@@ -67,8 +68,8 @@ export default function ForecastDashboard() {
         <h2 className="text-2xl font-black text-white mb-4">Operations Intelligence</h2>
         <div className="bg-dark-card border border-white/10 rounded-2xl p-8 text-center">
           <BrainCircuit size={48} className="text-white/20 mx-auto mb-4" />
-          <h3 className="text-xl font-bold text-white mb-2">Not enough historical data yet.</h3>
-          <p className="text-white/60">The Forecasting Engine requires a minimum of 30 historical orders to begin generating predictions.</p>
+          <h3 className="text-xl font-bold text-white mb-2">Forecast unavailable.</h3>
+          <p className="text-white/60">Verified historical orders and a reachable owner forecasting service are required to generate and save a forecast.</p>
         </div>
       </div>
     );
@@ -102,7 +103,7 @@ export default function ForecastDashboard() {
                 Confidence: {brief.confidence}
               </span>
               <span className="bg-white/10 px-3 py-1 rounded-full text-xs font-bold text-white/80 border border-white/10 flex items-center gap-1">
-                Accuracy: {accuracy}% <Info size={12} className="text-white/50" />
+                Accuracy: {accuracy !== null ? accuracy + '%' : 'Unavailable'} <Info size={12} className="text-white/50" />
               </span>
             </div>
           </div>
@@ -123,7 +124,7 @@ export default function ForecastDashboard() {
           </div>
           <div className="bg-black/20 p-4 rounded-2xl border border-white/5">
             <div className="text-white/50 text-xs font-bold uppercase tracking-wider mb-1">Kitchen Health</div>
-            <div className="text-3xl font-black text-white">{brief.kitchenHealth}</div>
+            <div className="text-3xl font-black text-white">{brief.kitchenHealth !== null ? brief.kitchenHealth : 'Unavailable'}</div>
           </div>
         </div>
       </div>
@@ -189,21 +190,31 @@ export default function ForecastDashboard() {
                   animate={{ opacity: 1, y: 0 }}
                   className="bg-black/30 p-4 rounded-xl border border-white/10 mt-4"
                 >
-                  <h4 className="text-white font-bold mb-3">{simResult.action} Expected Impact</h4>
-                  <div className="space-y-2">
-                    <div className="flex justify-between items-center">
-                      <span className="text-white/60 text-sm">Orders Lift</span>
-                      <span className="text-green-400 font-bold">+{simResult.expectedOrderLift}%</span>
+                  <h4 className="text-white font-bold mb-3">{simResult.action}</h4>
+                  {simResult.status === 'disabled_unverified' ? (
+                    <p className="text-sm text-white/70">{simResult.reason}</p>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex justify-between items-center">
+                        <span className="text-white/60 text-sm">Orders Lift</span>
+                        <span className="text-green-400 font-bold">
+                          {simResult.expectedOrderLift !== null ? `+${simResult.expectedOrderLift}%` : 'Unavailable'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-white/60 text-sm">Revenue Lift</span>
+                        <span className="text-green-400 font-bold">
+                          {simResult.expectedRevenueLift !== null ? `+${simResult.expectedRevenueLift}%` : 'Unavailable'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-white/60 text-sm">Repeat Customers</span>
+                        <span className="text-green-400 font-bold">
+                          {simResult.expectedRepeatLift !== null ? `+${simResult.expectedRepeatLift}%` : 'Unavailable'}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex justify-between items-center">
-                      <span className="text-white/60 text-sm">Revenue Lift</span>
-                      <span className="text-green-400 font-bold">+{simResult.expectedRevenueLift}%</span>
-                    </div>
-                    <div className="flex justify-between items-center">
-                      <span className="text-white/60 text-sm">Repeat Customers</span>
-                      <span className="text-green-400 font-bold">+{simResult.expectedRepeatLift}%</span>
-                    </div>
-                  </div>
+                  )}
                 </m.div>
               )}
             </AnimatePresence>

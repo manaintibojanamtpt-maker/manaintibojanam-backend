@@ -55,11 +55,8 @@ export const generateMorningBrief = async (tenantId: string): Promise<AIOperatio
     if (recommendations.length < 3) {
       const highInv = inventoryForecast.find(i => i.riskLevel === 'High' && i.ingredient !== critInv?.ingredient);
       if (highInv) {
-        recommendations.push(`${highInv.ingredient} inventory may be insufficient for weekend forecast.`);
+        recommendations.push(`${highInv.ingredient} inventory may be insufficient for upcoming demand.`);
       }
-    }
-    if (recommendations.length < 3) {
-      recommendations.push('Review yesterday\'s forecast accuracy to ensure predictions remain calibrated.');
     }
 
     // Trim to Top 3
@@ -69,7 +66,7 @@ export const generateMorningBrief = async (tenantId: string): Promise<AIOperatio
       expectedOrders: dailyForecast.expectedOrders,
       expectedRevenue: dailyForecast.expectedRevenue,
       inventoryRisk: overallRisk,
-      kitchenHealth: kitchenHealth ? kitchenHealth.score : 100,
+      kitchenHealth: kitchenHealth ? kitchenHealth.score : null,
       confidence: dailyForecast.confidenceScore,
       recommendations: top3
     };

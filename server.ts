@@ -165,6 +165,7 @@ import {
 import { resolveBuildReleaseFromEnvAndFile } from "./backend-lib/observability/clientErrorPipeline.js";
 import { registerAiGatewayRoutes } from "./backend-lib/ai/registerAiGatewayRoutes.js";
 import { registerSarvamTokenFactoryRoutes } from "./backend-lib/ai/sarvamTokenFactoryRoutes.js";
+import { registerOwnerForecastRoutes } from "./backend-lib/marketplace/ownerForecastRoutes.js";
 import { registerVoiceAgentToolsRoutes } from "./backend-lib/voice/voiceAgentTools.js";
 import { createServer } from "http";
 import { createVoiceTtsRoute } from "./backend-lib/api/routes/voiceTtsRoute.js";
@@ -3904,7 +3905,15 @@ registerPricingReviewRoutes(app, {
   verifyFirebaseToken: verifyFirebaseAuthUser,
   getTenantMemberships: getTenantMembershipsForUser,
 });
-registerSarvamTokenFactoryRoutes(app);
+registerSarvamTokenFactoryRoutes(app, {
+  verifyFirebaseToken: verifyFirebaseAuthUser,
+  getTenantMemberships: getTenantMembershipsForUser,
+});
+registerOwnerForecastRoutes(app, {
+  db,
+  verifyFirebaseToken: verifyFirebaseAuthUser,
+  getTenantMemberships: getTenantMembershipsForUser,
+});
 registerVoiceAgentToolsRoutes(app, {
   db,
   allowInMemoryTesting: process.env.NODE_ENV !== "production",
