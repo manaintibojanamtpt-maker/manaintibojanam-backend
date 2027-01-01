@@ -7,7 +7,7 @@ export interface OwnerForecastRouteOptions {
 }
 
 type ForecastAccess = 'read' | 'write';
-const FORECAST_WRITER_ROLES = new Set(['owner', 'admin', 'superadmin', 'tenant_owner', 'restaurant_owner']);
+const FORECAST_WRITER_ROLES = new Set(['owner', 'admin', 'superadmin', 'manager', 'tenant_owner', 'restaurant_owner']);
 
 function isDateOnly(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
