@@ -168,29 +168,6 @@ export const generateWeekendForecast = async (_tenantId: string): Promise<Foreca
   return null;
 };
 
-export const persistDailyForecastViaBackend = async (
-  tenantId: string,
-  forecast: Forecast,
-  idToken: string,
-  apiBaseUrl = ''
-): Promise<boolean> => {
-  if (!tenantId || !forecast || !idToken) return false;
-  try {
-    const base = apiBaseUrl.replace(/\/$/, '');
-    const res = await fetch(`${base}/api/owner/forecasts/${encodeURIComponent(tenantId)}/daily`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({ forecast }),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-};
-
 export const getLatestForecast = async (tenantId: string, targetDate: string): Promise<Forecast | null> => {
   if (!tenantId || !targetDate) return null;
   try {
