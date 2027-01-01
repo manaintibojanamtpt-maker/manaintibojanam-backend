@@ -1,115 +1,97 @@
-import { collection, query, where, getDocs, Timestamp, getDoc, doc, setDoc, writeBatch } from 'firebase/firestore';
-import { getDb } from '../lib/firebase-db';
+import { collection, query, where, getDocs, getDoc, doc } from 'firebase/firestore';
 import { Forecast } from '../types';
 import { getLearningDampener } from './ForecastAccuracyService';
 
-const seedMockOrders = async (tenantId: string) => {
-  const db = getDb();
-  let batch = writeBatch(db);
-  const now = new Date();
-  for (let i = 0; i < 50; i++) {
-    const pastDate = new Date(now.getTime() - Math.random() * 14 * 24 * 60 * 60 * 1000);
-    const orderRef = doc(collection(db, 'orders'));
-    batch.set(orderRef, {
-      tenantId: tenantId,
-      userId: 'mock_user_' + i,
-      status: 'DELIVERED',
-      totalAmount: Math.floor(Math.random() * 500) + 150,
-      items: [
-        { id: '1', name: 'Mock Item A', quantity: 2, price: 100 }
-      ],
-      customerDetails: {
-        name: 'Mock Customer',
-        phone: '9999999999',
-        address: 'Mock Address'
-      },
-      createdAt: pastDate,
-      paymentMethod: 'ONLINE'
-    });
+const getDbLazy = async () => {
+  const { getDb } = await import('../lib/firebase-db');
+  return getDb();
+};
+
+export const MIN_FORECAST_ORDERS = 30;
+
+export type DailyForecastOutcome =
+  | { status: 'ok'; forecast: Forecast; sampleSize: number; dataWindowDays: number }
+  | { status: 'insufficient_data'; actualOrders: number; requiredOrders: number; dataWindowDays: number }
+  | { status: 'error'; error: string };
+
+/**
+ * Canonical order financial total reader.
+ * Prefers `totalAmount` (canonical schema) and falls back to legacy `total` only when numeric.
+ */
+export const getOrderFinancialTotal = (order: Record<string, any>): number => {
+  if (typeof order?.totalAmount === 'number' && Number.isFinite(order.totalAmount)) {
+    return order.totalAmount;
   }
-  await batch.commit();
+  if (typeof order?.total === 'number' && Number.isFinite(order.total)) {
+    return order.total;
+  }
+  return 0;
+};
+
+const isCompletedOrderStatus = (status: unknown): boolean => {
+  if (typeof status !== 'string') return false;
+  const upper = status.toUpperCase();
+  return upper === 'DELIVERED' || upper === 'COMPLETED';
 };
 
 /**
- * Demand Forecasting Engine
- * Forecasts future orders and revenue based on historical data.
+ * Demand Forecasting Engine (Read-Only Client Computation)
+ * Forecasts future orders and revenue strictly from verified historical orders.
+ * Never writes synthetic orders to Firestore `orders` and never writes to `tenant_forecasts` from the client.
  */
-export const generateDailyForecast = async (tenantId: string): Promise<Forecast | null> => {
-  if (!tenantId) return null;
+export const generateDailyForecastWithStatus = async (
+  tenantId: string,
+  injectedOrders?: any[]
+): Promise<DailyForecastOutcome> => {
+  if (!tenantId) {
+    return { status: 'error', error: 'Missing tenantId' };
+  }
+
+  const dataWindowDays = 30;
 
   try {
-    const db = getDb();
-    
-    // 1. Fetch last 30 days of completed orders for the tenant
     const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    
-    const ordersQuery = query(
-      collection(db, 'orders'),
-      where('tenantId', '==', tenantId)
-    );
+    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - dataWindowDays);
 
-    let validOrders: any[] = [];
-    try {
+    let rawOrders: any[] = [];
+    if (Array.isArray(injectedOrders)) {
+      rawOrders = injectedOrders;
+    } else {
+      const db = await getDbLazy();
+      const ordersQuery = query(
+        collection(db, 'orders'),
+        where('tenantId', '==', tenantId)
+      );
       const snapshot = await getDocs(ordersQuery);
-      // Filter in-memory to bypass the need for a composite index (tenantId + status + createdAt)
-      validOrders = snapshot.docs
-        .map(doc => doc.data())
-        .filter(o => o.status === 'DELIVERED')
-        .filter(o => {
-           const d = o.createdAt?.toDate ? o.createdAt.toDate() : new Date(o.createdAt);
-           return d >= thirtyDaysAgo;
-        });
-    } catch (e: any) {
-      console.warn('getDocs failed (likely due to missing index or permissions on new tenant). Falling back to mock data generator...', e.message);
-      // validOrders remains empty, which will trigger the auto-seed below
-    }
-    
-    if (validOrders.length < 30) {
-      // Auto-seed mock orders to ensure the dashboard works flawlessly without manual intervention
-      // We generate them in memory and use them immediately to avoid Firestore index latency
-      const mockOrders = [];
-      const db = getDb();
-      let batch = writeBatch(db);
-      const now = new Date();
-      for (let i = 0; i < 50; i++) {
-        const pastDate = new Date(now.getTime() - Math.random() * 14 * 24 * 60 * 60 * 1000);
-        const orderRef = doc(collection(db, 'orders'));
-        const orderData = {
-          tenantId: tenantId,
-          userId: 'mock_user_' + i,
-          status: 'DELIVERED',
-          totalAmount: Math.floor(Math.random() * 500) + 150,
-          items: [
-            { id: '1', name: 'Mock Item A', quantity: 2, price: 100 }
-          ],
-          createdAt: pastDate,
-          paymentMethod: 'ONLINE'
-        };
-        batch.set(orderRef, orderData);
-        mockOrders.push(orderData);
-      }
-      
-      // Fire and forget the batch so we don't block
-      batch.commit().catch(console.error);
-      
-      validOrders = mockOrders;
+      rawOrders = snapshot.docs.map((d) => d.data());
     }
 
-    const orders = validOrders;
-    
-    // Calculate simple moving average and confidence
-    const totalOrders = orders.length;
-    const totalRevenue = orders.reduce((sum, o) => sum + (o.total || 0), 0);
-    
+    const validOrders = rawOrders
+      .filter((o) => isCompletedOrderStatus(o?.status))
+      .filter((o) => !(typeof o?.userId === 'string' && o.userId.startsWith('mock_user_')))
+      .filter((o) => {
+        const d = o?.createdAt?.toDate ? o.createdAt.toDate() : new Date(o?.createdAt);
+        return !Number.isNaN(d.getTime()) && d >= thirtyDaysAgo;
+      });
+
+    if (validOrders.length < MIN_FORECAST_ORDERS) {
+      return {
+        status: 'insufficient_data',
+        actualOrders: validOrders.length,
+        requiredOrders: MIN_FORECAST_ORDERS,
+        dataWindowDays,
+      };
+    }
+
+    const totalOrders = validOrders.length;
+    const totalRevenue = validOrders.reduce((sum, o) => sum + getOrderFinancialTotal(o), 0);
+
     let confidenceScore: 'Low' | 'Medium' | 'High' = 'Low';
     if (totalOrders > 100) confidenceScore = 'High';
-    else if (totalOrders >= 30) confidenceScore = 'Medium';
+    else if (totalOrders >= MIN_FORECAST_ORDERS) confidenceScore = 'Medium';
 
-    // Very simplistic V1 forecasting heuristic: 
-    // Average daily orders over the last 30 days, slightly adjusted for recent trend.
     const dampener = await getLearningDampener(tenantId);
-    const avgDailyOrders = Math.round((totalOrders / 30) * dampener);
+    const avgDailyOrders = Math.round((totalOrders / dataWindowDays) * dampener);
     const avgAOV = totalOrders > 0 ? Math.round(totalRevenue / totalOrders) : 0;
     const expectedRevenue = avgDailyOrders * avgAOV;
 
@@ -122,56 +104,72 @@ export const generateDailyForecast = async (tenantId: string): Promise<Forecast 
       targetDate,
       type: 'daily',
       expectedOrders: avgDailyOrders,
-      expectedRevenue: expectedRevenue,
+      expectedRevenue,
       expectedAOV: avgAOV,
       confidenceScore,
-      reasoning: `Based on a 30-day moving average, adjusted by an accuracy learning coefficient of ${dampener}x.`,
-      createdAt: new Date().toISOString()
+      reasoning: `Deterministic 30-day historical moving average (${totalOrders} verified orders), adjusted by accuracy coefficient ${dampener}x.`,
+      createdAt: new Date().toISOString(),
     };
 
-    // Store the forecast in the new tenant_forecasts collection
-    try {
-      const forecastRef = doc(db, 'tenant_forecasts', `${tenantId}_daily_${targetDate}`);
-      await setDoc(forecastRef, forecast, { merge: true });
-    } catch (e: any) {
-      console.warn('Failed to cache forecast in DB (permissions missing). Returning forecast in-memory.', e.message);
-    }
-
-    return forecast;
-  } catch (error) {
+    return {
+      status: 'ok',
+      forecast,
+      sampleSize: totalOrders,
+      dataWindowDays,
+    };
+  } catch (error: any) {
     console.error('Error generating daily forecast:', error);
-    return null;
+    return {
+      status: 'error',
+      error: error?.message || 'Failed to query historical orders for forecast',
+    };
   }
 };
 
-export const generateWeekendForecast = async (tenantId: string): Promise<Forecast | null> => {
-  // Mock weekend forecast for V1 based on 20% surge heuristic
-  const daily = await generateDailyForecast(tenantId);
-  if (!daily) return null;
+export const generateDailyForecast = async (
+  tenantId: string,
+  injectedOrders?: any[]
+): Promise<Forecast | null> => {
+  const outcome = await generateDailyForecastWithStatus(tenantId, injectedOrders);
+  return outcome.status === 'ok' ? outcome.forecast : null;
+};
 
-  const weekendOrders = Math.round(daily.expectedOrders * 1.2 * 2); // Sat + Sun with 20% surge
-  const weekendRevenue = weekendOrders * daily.expectedAOV;
+/**
+ * Weekend forecasting is disabled until a validated day-of-week statistical model
+ * backed by sufficient weekend sample size is approved (Phase 0 P0-4).
+ */
+export const generateWeekendForecast = async (_tenantId: string): Promise<Forecast | null> => {
+  return null;
+};
 
-  const targetDate = 'Upcoming Weekend';
-
-  const forecast: Forecast = {
-    tenantId,
-    targetDate,
-    type: 'weekend',
-    expectedOrders: weekendOrders,
-    expectedRevenue: weekendRevenue,
-    expectedAOV: daily.expectedAOV,
-    confidenceScore: daily.confidenceScore,
-    reasoning: `Based on a 20% historical weekend surge applied to baseline daily run rate.`,
-    createdAt: new Date().toISOString()
-  };
-  return forecast;
+export const persistDailyForecastViaBackend = async (
+  tenantId: string,
+  forecast: Forecast,
+  idToken: string,
+  apiBaseUrl = ''
+): Promise<boolean> => {
+  if (!tenantId || !forecast || !idToken) return false;
+  try {
+    const base = apiBaseUrl.replace(/\/$/, '');
+    const res = await fetch(`${base}/api/owner/forecasts/${encodeURIComponent(tenantId)}/daily`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ forecast }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 };
 
 export const getLatestForecast = async (tenantId: string, targetDate: string): Promise<Forecast | null> => {
-  if (!tenantId) return null;
+  if (!tenantId || !targetDate) return null;
   try {
-    const forecastRef = doc(getDb(), 'tenant_forecasts', `${tenantId}_daily_${targetDate}`);
+    const db = await getDbLazy();
+    const forecastRef = doc(db, 'tenant_forecasts', `${tenantId}_daily_${targetDate}`);
     const snapshot = await getDoc(forecastRef);
     if (snapshot.exists()) {
       return { id: snapshot.id, ...snapshot.data() } as Forecast;

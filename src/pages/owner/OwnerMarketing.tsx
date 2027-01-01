@@ -32,9 +32,9 @@ const OwnerMarketing: React.FC = () => {
     instagramCaption: string;
     couponCode: string;
     expectedReach: number;
-    expectedOrders: number;
-    expectedRevenueLift: number;
-    confidenceScore: number;
+    expectedOrders: number | null;
+    expectedRevenueLift: number | null;
+    confidenceScore: number | null;
   } | null>(null);
 
   const [isSending, setIsSending] = useState(false);
@@ -171,7 +171,7 @@ const OwnerMarketing: React.FC = () => {
                 <div className="flex items-center justify-between mb-4">
                   <h3 className="text-xl font-bold text-white">Campaign Ready</h3>
                   <span className="bg-white/10 text-white px-3 py-1 rounded-full text-xs font-bold">
-                    Confidence: {generatedCampaign.confidenceScore}%
+                    {generatedCampaign.confidenceScore !== null ? `Confidence: ${generatedCampaign.confidenceScore}%` : 'Historical Reach Only'}
                   </span>
                 </div>
 
@@ -182,11 +182,11 @@ const OwnerMarketing: React.FC = () => {
                   </div>
                   <div className="bg-black/30 rounded-xl p-3 text-center border border-white/5">
                     <p className="text-xs text-white/50 uppercase tracking-wider font-bold">Expected Orders</p>
-                    <p className="text-xl font-black text-[#FF6B00]">{generatedCampaign.expectedOrders.toLocaleString()}</p>
+                    <p className="text-xl font-black text-[#FF6B00]">{generatedCampaign.expectedOrders !== null ? generatedCampaign.expectedOrders.toLocaleString() : 'Unavailable'}</p>
                   </div>
                   <div className="bg-black/30 rounded-xl p-3 text-center border border-white/5">
                     <p className="text-xs text-white/50 uppercase tracking-wider font-bold">Revenue Lift</p>
-                    <p className="text-xl font-black text-emerald-400">₹{generatedCampaign.expectedRevenueLift.toLocaleString()}</p>
+                    <p className="text-xl font-black text-emerald-400">{generatedCampaign.expectedRevenueLift !== null ? `₹${generatedCampaign.expectedRevenueLift.toLocaleString()}` : 'Unavailable'}</p>
                   </div>
                 </div>
               </div>

@@ -1,111 +1,160 @@
-import { collection, query, where, getDocs, orderBy, limit } from 'firebase/firestore';
-import { getDb } from '../lib/firebase-db';
+import { collection, query, where, getDocs, limit, startAfter, type QueryDocumentSnapshot } from 'firebase/firestore';
+import { Order } from '../types';
 import {
   classifyCustomer,
-  generateCampaign,
-  normalizeCampaignAudience,
-  type CustomerSegment,
-  type CustomerSegmentSummary,
+  CustomerSegmentSummary,
 } from './customerSegmentLogic';
 
-export type { CustomerSegment, CustomerSegmentSummary };
-export { classifyCustomer, generateCampaign, normalizeCampaignAudience };
+export type { CustomerSegment, CustomerSegmentSummary } from './customerSegmentLogic';
+export { classifyCustomer, generateCampaign } from './customerSegmentLogic';
 
-const DEFAULT_ORDER_SAMPLE = 80;
-
-const emptySummary = (): CustomerSegmentSummary => ({
-  total: 0,
-  newCustomers: 0,
-  repeatCustomers: 0,
-  vipCustomers: 0,
-  atRiskCustomers: 0,
-  churnedCustomers: 0,
-  trends: { vipGrowth: 0, atRiskGrowth: 0 },
-});
-
-type SegmentOrderLike = {
-  userId?: string | null;
-  status?: string | null;
-  total?: number | null;
-  totalAmount?: number | null;
-  createdAt?: { toDate?: () => Date } | string | Date | null;
+const getDbLazy = async () => {
+  const { getDb } = await import('../lib/firebase-db');
+  return getDb();
 };
 
-function resolveOrderDate(createdAt: SegmentOrderLike['createdAt']): Date {
-  if (!createdAt) return new Date(0);
-  if (createdAt instanceof Date) return createdAt;
-  if (typeof createdAt === 'object' && typeof createdAt.toDate === 'function') {
-    return createdAt.toDate();
+const getOrderTotal = (order: any): number => {
+  if (typeof order?.totalAmount === 'number' && Number.isFinite(order.totalAmount)) {
+    return order.totalAmount;
   }
-  return new Date(createdAt as string);
-}
+  if (typeof order?.total === 'number' && Number.isFinite(order.total)) {
+    return order.total;
+  }
+  return 0;
+};
 
-/** Build segment summary from already-loaded orders (no extra Firestore round trip). */
-export function summarizeCustomerSegmentsFromOrders(
-  orders: SegmentOrderLike[],
-): CustomerSegmentSummary {
+const getOrderDate = (order: any): Date | null => {
+  const raw = order?.createdAt;
+  if (!raw) return null;
+  const d = raw?.toDate ? raw.toDate() : new Date(raw);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+
+const resolveCustomerKey = (order: any): string | null => {
+  if (typeof order?.userId === 'string' && order.userId.trim()) {
+    if (order.userId.startsWith('mock_user_')) return null;
+    return `uid:${order.userId.trim()}`;
+  }
+  const phoneRaw = order?.customerPhone || order?.customerDetails?.phone;
+  if (typeof phoneRaw === 'string') {
+    const digits = phoneRaw.replace(/\D/g, '').slice(-10);
+    if (digits.length >= 10) return `phone:${digits}`;
+  }
+  const name = order?.customerDetails?.name;
+  if (typeof name === 'string' && name.trim() && name.trim() !== 'Mock Customer') {
+    return `name:${name.trim().toLowerCase()}`;
+  }
+  return null;
+};
+
+const buildSegmentSnapshot = (orders: Order[], referenceDate: Date) => {
   const customerMap = new Map<string, { count: number; spend: number; lastOrder: Date }>();
 
-  for (const order of orders) {
-    if (!order.userId || order.status === 'CANCELLED' || order.status === 'REJECTED') continue;
-    const userId = String(order.userId);
-    const current = customerMap.get(userId) || { count: 0, spend: 0, lastOrder: new Date(0) };
-    const orderDate = resolveOrderDate(order.createdAt);
-    customerMap.set(userId, {
-      count: current.count + 1,
-      spend: current.spend + Number(order.total ?? order.totalAmount ?? 0),
-      lastOrder: orderDate > current.lastOrder ? orderDate : current.lastOrder,
-    });
-  }
+  orders.forEach((order) => {
+    const status = String(order?.status || '').toUpperCase();
+    if (status.includes('CANCEL') || status === 'DRAFT') return;
+    const key = resolveCustomerKey(order);
+    const createdAt = getOrderDate(order);
+    if (!key || !createdAt || createdAt > referenceDate) return;
+
+    const current = customerMap.get(key) || { count: 0, spend: 0, lastOrder: createdAt };
+    current.count += 1;
+    current.spend += getOrderTotal(order);
+    if (createdAt > current.lastOrder) current.lastOrder = createdAt;
+    customerMap.set(key, current);
+  });
 
   const summary: CustomerSegmentSummary = {
-    ...emptySummary(),
     total: customerMap.size,
-    trends: { vipGrowth: 5, atRiskGrowth: -2 },
+    newCustomers: 0,
+    repeatCustomers: 0,
+    vipCustomers: 0,
+    atRiskCustomers: 0,
+    churnedCustomers: 0,
+    inactive: 0,
+    vip: 0,
+    trends: { vipGrowth: 0, atRiskGrowth: 0 },
   };
 
   customerMap.forEach((stats) => {
-    const segment = classifyCustomer(stats.count, stats.spend, stats.lastOrder);
-    if (segment === 'New') summary.newCustomers++;
-    if (segment === 'Repeat') summary.repeatCustomers++;
-    if (segment === 'VIP') summary.vipCustomers++;
-    if (segment === 'At Risk') summary.atRiskCustomers++;
-    if (segment === 'Churned') summary.churnedCustomers++;
+    const segment = classifyCustomer(stats.count, stats.spend, stats.lastOrder, referenceDate);
+    if (segment === 'New') summary.newCustomers += 1;
+    else if (segment === 'Repeat') summary.repeatCustomers += 1;
+    else if (segment === 'VIP') summary.vipCustomers += 1;
+    else if (segment === 'At Risk') summary.atRiskCustomers += 1;
+    else if (segment === 'Churned') summary.churnedCustomers += 1;
   });
 
+  summary.inactive = summary.atRiskCustomers + summary.churnedCustomers;
+  summary.vip = summary.vipCustomers;
   return summary;
-}
+};
 
-export const getCustomerSegmentsSummary = async (
-  tenantId: string,
-  options?: { maxOrders?: number },
-): Promise<CustomerSegmentSummary> => {
-  const maxOrders = options?.maxOrders ?? DEFAULT_ORDER_SAMPLE;
+/**
+ * Summarizes customer segments across ALL verified orders (no 80-order cap)
+ * and computes real period-over-period (30-day) VIP & At-Risk growth deltas.
+ */
+export const summarizeCustomerSegmentsFromOrders = (
+  orders: Order[],
+  now = new Date()
+): CustomerSegmentSummary => {
+  const current = buildSegmentSnapshot(orders, now);
+  const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const previous = buildSegmentSnapshot(orders, thirtyDaysAgo);
 
+  const calcGrowth = (curr: number, prev: number): number => {
+    if (prev <= 0) return curr > 0 ? 100 : 0;
+    return Math.round(((curr - prev) / prev) * 100);
+  };
+
+  current.trends = {
+    vipGrowth: calcGrowth(current.vipCustomers, previous.vipCustomers),
+    atRiskGrowth: calcGrowth(current.atRiskCustomers, previous.atRiskCustomers),
+  };
+
+  return current;
+};
+
+const CUSTOMER_SEGMENT_PAGE_SIZE = 500;
+const CUSTOMER_SEGMENT_MAX_PAGES = 10;
+
+export const getCustomerSegments = async (tenantId: string): Promise<CustomerSegmentSummary | null> => {
+  if (!tenantId) return null;
   try {
-    const db = getDb();
-    let docs: Array<{ data: () => Record<string, unknown> }>;
+    const db = await getDbLazy();
+    const orders: Order[] = [];
+    let lastDoc: QueryDocumentSnapshot | null = null;
 
-    try {
-      const q = query(
-        collection(db, 'orders'),
-        where('tenantId', '==', tenantId),
-        orderBy('createdAt', 'desc'),
-        limit(maxOrders),
-      );
-      const snapshot = await getDocs(q);
-      docs = snapshot.docs;
-    } catch {
-      const q = query(collection(db, 'orders'), where('tenantId', '==', tenantId), limit(maxOrders));
-      const snapshot = await getDocs(q);
-      docs = snapshot.docs;
+    for (let page = 0; page < CUSTOMER_SEGMENT_MAX_PAGES; page++) {
+      const q = lastDoc
+        ? query(
+            collection(db, 'orders'),
+            where('tenantId', '==', tenantId),
+            startAfter(lastDoc),
+            limit(CUSTOMER_SEGMENT_PAGE_SIZE)
+          )
+        : query(
+            collection(db, 'orders'),
+            where('tenantId', '==', tenantId),
+            limit(CUSTOMER_SEGMENT_PAGE_SIZE)
+          );
+
+      const snap = await getDocs(q);
+      if (snap.empty) break;
+
+      snap.docs.forEach((d) => {
+        orders.push({ id: d.id, ...d.data() } as Order);
+      });
+
+      if (snap.docs.length < CUSTOMER_SEGMENT_PAGE_SIZE) break;
+      lastDoc = snap.docs[snap.docs.length - 1];
     }
 
-    return summarizeCustomerSegmentsFromOrders(
-      docs.map((docSnap) => docSnap.data() as SegmentOrderLike),
-    );
+    return summarizeCustomerSegmentsFromOrders(orders);
   } catch (error) {
-    console.error('Failed to fetch customer segments', error);
-    return emptySummary();
+    console.error('Error fetching customer segments:', error);
+    return null;
   }
 };
+
+export const getCustomerSegmentsSummary = getCustomerSegments;

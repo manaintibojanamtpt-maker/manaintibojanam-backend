@@ -19,9 +19,9 @@ export async function launchOwnerCampaign(input: {
   audience: string;
   couponCode: string;
   expectedReach: number;
-  expectedOrders: number;
-  expectedRevenueLift: number;
-  confidenceScore: number;
+  expectedOrders: number | null;
+  expectedRevenueLift: number | null;
+  confidenceScore: number | null;
 }) {
   return ownerApiRequest<{ success: boolean; id: string }>('POST', '/api/owner/campaigns', input);
 }

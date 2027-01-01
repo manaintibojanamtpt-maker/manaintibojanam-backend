@@ -23,6 +23,9 @@ export function shouldBypassTenantValidation(path: string, method = 'GET'): bool
   // Narrowest safe LiveKit exemptions (never exempt /api/voice/* broadly):
   // 1. Readiness probe: non-sensitive status only
   // 2. Token route: runs its own verifyFirebaseToken, rate limit, and tenant validation
+  const isLiveKitHealth = isSafeRead && path === '/api/voice/livekit/health';
+  const isLiveKitToken = normalizedMethod === 'POST' && path === '/api/voice/livekit/token';
+
   const isAparnaVoiceRoute =
     normalizedMethod === 'POST' && path === '/api/voice/aparna/turn';
 
@@ -53,9 +56,10 @@ export function shouldBypassTenantValidation(path: string, method = 'GET'): bool
     path.startsWith('/api/auth/') ||
     isMarketplaceCatalogRead ||
     isMarketplaceCustomerRoute ||
+    isLiveKitHealth ||
+    isLiveKitToken ||
     isAparnaVoiceRoute ||
     isPublicBhojanosLeadRoute ||
-    path.startsWith('/api/ai/') ||
-    path.startsWith('/api/voice-agent/tools/')
+    path.startsWith('/api/ai/')
   );
 }

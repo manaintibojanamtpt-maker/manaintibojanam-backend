@@ -123,7 +123,7 @@ export default function ForecastDashboard() {
           </div>
           <div className="bg-black/20 p-4 rounded-2xl border border-white/5">
             <div className="text-white/50 text-xs font-bold uppercase tracking-wider mb-1">Kitchen Health</div>
-            <div className="text-3xl font-black text-white">{brief.kitchenHealth}</div>
+            <div className="text-3xl font-black text-white">{brief.kitchenHealth !== null ? brief.kitchenHealth : 'Unavailable'}</div>
           </div>
         </div>
       </div>
@@ -189,21 +189,31 @@ export default function ForecastDashboard() {
                   animate={{ opacity: 1, y: 0 }}
                   className="bg-black/30 p-4 rounded-xl border border-white/10 mt-4"
                 >
-                  <h4 className="text-white font-bold mb-3">{simResult.action} Expected Impact</h4>
-                  <div className="space-y-2">
-                    <div className="flex justify-between items-center">
-                      <span className="text-white/60 text-sm">Orders Lift</span>
-                      <span className="text-green-400 font-bold">+{simResult.expectedOrderLift}%</span>
+                  <h4 className="text-white font-bold mb-3">{simResult.action}</h4>
+                  {simResult.status === 'disabled_unverified' ? (
+                    <p className="text-sm text-white/70">{simResult.reason}</p>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex justify-between items-center">
+                        <span className="text-white/60 text-sm">Orders Lift</span>
+                        <span className="text-green-400 font-bold">
+                          {simResult.expectedOrderLift !== null ? `+${simResult.expectedOrderLift}%` : 'Unavailable'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-white/60 text-sm">Revenue Lift</span>
+                        <span className="text-green-400 font-bold">
+                          {simResult.expectedRevenueLift !== null ? `+${simResult.expectedRevenueLift}%` : 'Unavailable'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-white/60 text-sm">Repeat Customers</span>
+                        <span className="text-green-400 font-bold">
+                          {simResult.expectedRepeatLift !== null ? `+${simResult.expectedRepeatLift}%` : 'Unavailable'}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex justify-between items-center">
-                      <span className="text-white/60 text-sm">Revenue Lift</span>
-                      <span className="text-green-400 font-bold">+{simResult.expectedRevenueLift}%</span>
-                    </div>
-                    <div className="flex justify-between items-center">
-                      <span className="text-white/60 text-sm">Repeat Customers</span>
-                      <span className="text-green-400 font-bold">+{simResult.expectedRepeatLift}%</span>
-                    </div>
-                  </div>
+                  )}
                 </m.div>
               )}
             </AnimatePresence>

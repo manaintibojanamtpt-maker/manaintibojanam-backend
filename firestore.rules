@@ -379,7 +379,9 @@ service cloud.firestore {
           request.resource.data.status in ['NEW', 'ORDER_PLACED', 'PLACED', 'RECEIVED', 'DELIVERY_REQUESTED', 'PENDING'] &&
           request.resource.data.total >= 0
         ) ||
-        isTenantStaff(tenantOf(request.resource.data));
+        (isTenantStaff(tenantOf(request.resource.data)) &&
+          !(request.resource.data.userId is string &&
+            request.resource.data.userId.matches('^mock_user_.*')));
 
       allow update: if
         // POS staff update: lifecycle and operational fields only. Settlement and
@@ -777,6 +779,19 @@ service cloud.firestore {
     }
 
     match /order_lifecycle_projection/{orderId} {
+      allow read: if isAdmin() || isTenantStaff(tenantOf(resource.data));
+      allow write: if false;
+    }
+
+    // ===============================================================
+    // Forecasting & Accuracy Projections (backend-controlled, P2-2)
+    // ===============================================================
+    match /tenant_forecasts/{forecastId} {
+      allow read: if isAdmin() || isTenantStaff(tenantOf(resource.data));
+      allow write: if false;
+    }
+
+    match /tenant_forecast_accuracy/{accuracyId} {
       allow read: if isAdmin() || isTenantStaff(tenantOf(resource.data));
       allow write: if false;
     }
