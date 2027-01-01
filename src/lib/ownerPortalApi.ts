@@ -18,7 +18,7 @@ export async function launchOwnerCampaign(input: {
   tenantId: string;
   audience: string;
   couponCode: string;
-  expectedReach: number;
+  expectedReach: number | null;
   expectedOrders: number | null;
   expectedRevenueLift: number | null;
   confidenceScore: number | null;

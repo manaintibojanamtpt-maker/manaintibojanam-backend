@@ -175,6 +175,23 @@ describe('Phase 0.5 Deep Verification: Stages 3-8 & Local Mock-Provider Concurre
       assert.equal(stored[0].payload.expectedOrders, null);
       assert.equal(stored[0].payload.expectedRevenueLift, null);
       assert.equal(stored[0].payload.confidenceScore, null);
+
+      const unavailableReachResponse = await fetch(`http://127.0.0.1:${addr.port}/api/owner/campaigns`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tenantId: 'tenant-a',
+          audience: 'Birthday Campaign',
+          couponCode: 'BDAYTREAT',
+          expectedReach: null,
+        }),
+      });
+      assert.equal(unavailableReachResponse.status, 200);
+      assert.equal(stored.length, 2);
+      assert.equal(stored[1].payload.expectedReach, null, 'Unavailable birthday reach must not be stored as zero');
+      assert.equal(stored[1].payload.expectedOrders, null);
+      assert.equal(stored[1].payload.expectedRevenueLift, null);
+      assert.equal(stored[1].payload.confidenceScore, null);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
