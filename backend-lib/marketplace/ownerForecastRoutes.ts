@@ -142,7 +142,11 @@ export function registerOwnerForecastRoutes(app: Express, options: OwnerForecast
       // Use a deterministic UTC calendar-day window for both the forecast and actual orders.
       const start = new Date(date + 'T00:00:00.000Z');
       const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
-      const ordersSnap = await options.db.collection('orders').where('tenantId', '==', tenantId).get();
+      const ordersSnap = await options.db.collection('orders')
+        .where('tenantId', '==', tenantId)
+        .where('createdAt', '>=', start)
+        .where('createdAt', '<', end)
+        .get();
       const actualOrders = ordersSnap.docs.filter((document: any) => {
         const order = document.data() || {};
         if (!isCompletedOrder(order)) return false;

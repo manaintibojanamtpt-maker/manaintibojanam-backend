@@ -15,6 +15,11 @@ function referralCodeForTenant(tenantId: string): string {
   return `BHOJ-${tenantId.substring(0, 6).toUpperCase()}`;
 }
 
+/** Preserve unavailable metrics as null; never coerce them to a misleading zero. */
+function campaignMetricOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
 export function registerOwnerPortalRoutes(
   app: Express,
   db: Firestore,
@@ -86,10 +91,10 @@ export function registerOwnerPortalRoutes(
         tenantId: resolvedTenantId,
         audience,
         couponCode: req.body?.couponCode ?? '',
-        expectedReach: Number(req.body?.expectedReach ?? 0),
-        expectedOrders: Number(req.body?.expectedOrders ?? 0),
-        expectedRevenueLift: Number(req.body?.expectedRevenueLift ?? 0),
-        confidenceScore: Number(req.body?.confidenceScore ?? 0),
+        expectedReach: campaignMetricOrNull(req.body?.expectedReach),
+        expectedOrders: campaignMetricOrNull(req.body?.expectedOrders),
+        expectedRevenueLift: campaignMetricOrNull(req.body?.expectedRevenueLift),
+        confidenceScore: campaignMetricOrNull(req.body?.confidenceScore),
         status: 'launched',
         createdAt: fieldValue.serverTimestamp(),
       });

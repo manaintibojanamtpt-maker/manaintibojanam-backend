@@ -89,8 +89,9 @@ const buildSegmentSnapshot = (orders: Order[], referenceDate: Date) => {
 };
 
 /**
- * Summarizes customer segments across ALL verified orders (no 80-order cap)
- * and computes real period-over-period (30-day) VIP & At-Risk growth deltas.
+ * Summarizes the supplied verified orders and computes real period-over-period
+ * (30-day) VIP & At-Risk growth deltas. The Firestore loader attaches explicit
+ * completeness metadata when its bounded pagination reaches the safety cap.
  */
 export const summarizeCustomerSegmentsFromOrders = (
   orders: Order[],
@@ -122,6 +123,7 @@ export const getCustomerSegments = async (tenantId: string): Promise<CustomerSeg
     const db = await getDbLazy();
     const orders: Order[] = [];
     let lastDoc: QueryDocumentSnapshot | null = null;
+    let hasMoreOrders = false;
 
     for (let page = 0; page < CUSTOMER_SEGMENT_MAX_PAGES; page++) {
       const q = lastDoc
@@ -146,9 +148,26 @@ export const getCustomerSegments = async (tenantId: string): Promise<CustomerSeg
 
       if (snap.docs.length < CUSTOMER_SEGMENT_PAGE_SIZE) break;
       lastDoc = snap.docs[snap.docs.length - 1];
+
+      if (page === CUSTOMER_SEGMENT_MAX_PAGES - 1) {
+        // One-document probe distinguishes an exactly-5,000-order tenant from
+        // a truncated sample without performing another full page read.
+        const nextPageProbe = await getDocs(query(
+          collection(db, 'orders'),
+          where('tenantId', '==', tenantId),
+          startAfter(lastDoc),
+          limit(1)
+        ));
+        hasMoreOrders = !nextPageProbe.empty;
+      }
     }
 
-    return summarizeCustomerSegmentsFromOrders(orders);
+    const summary = summarizeCustomerSegmentsFromOrders(orders);
+    return {
+      ...summary,
+      isPartial: hasMoreOrders,
+      sampledOrderCount: orders.length,
+    };
   } catch (error) {
     console.error('Error fetching customer segments:', error);
     return null;

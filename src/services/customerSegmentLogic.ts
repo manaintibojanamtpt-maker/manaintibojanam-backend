@@ -11,6 +11,10 @@ export interface CustomerSegmentSummary {
   churnedCustomers: number;
   inactive?: number;
   vip?: number;
+  /** True when the query safety cap prevented reading every tenant order. */
+  isPartial?: boolean;
+  /** Number of order documents actually sampled for this summary. */
+  sampledOrderCount?: number;
   trends: {
     vipGrowth: number;
     atRiskGrowth: number;
@@ -118,16 +122,25 @@ export const generateCampaign = (
   };
 
   const template = templates[key];
-  const expectedReach = (() => {
-    if (!segments) return 0;
+  const expectedReach: number | null = (() => {
+    // A capped or unavailable customer sample cannot support a complete reach
+    // figure. Birthday eligibility is not derivable because DOB is not part of
+    // the customer segment summary.
+    if (!segments || segments.isPartial) return null;
     switch (key) {
       case 'recovery_inactive': return segments.atRiskCustomers + segments.churnedCustomers;
       case 'win_back_lost': return segments.churnedCustomers;
       case 'loyalty_repeat': return segments.repeatCustomers;
       case 'vip_high_value': return segments.vipCustomers;
+      case 'birthday': return null;
       default: return segments.total;
     }
   })();
+  const reachStatus = segments?.isPartial
+    ? 'partial' as const
+    : expectedReach === null
+      ? 'unavailable' as const
+      : 'verified' as const;
 
   return {
     whatsappCopy: template.whatsappCopy,
@@ -135,6 +148,7 @@ export const generateCampaign = (
     instagramCaption: template.instagramCaption,
     couponCode: template.couponCode,
     expectedReach,
+    reachStatus,
     expectedOrders: null as number | null,
     expectedRevenueLift: null as number | null,
     confidenceScore: null as number | null,

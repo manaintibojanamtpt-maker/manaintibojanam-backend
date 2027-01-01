@@ -64,9 +64,36 @@ describe('Phase 0 Wave 2: P0-2, P0-4, P1-1, P1-2 Regression Suite', () => {
       trends: { vipGrowth: 0, atRiskGrowth: 0 },
     });
     assert.equal(campaign.expectedReach, 7);
+    assert.equal(campaign.reachStatus, 'verified');
     assert.equal(campaign.expectedOrders, null);
     assert.equal(campaign.expectedRevenueLift, null);
     assert.equal(campaign.confidenceScore, null);
+
+    const birthdayCampaign = generateCampaign('Birthday Campaign', 'Test Kitchen', 'https://orderbhojan.web.app/r/test', {
+      total: 25,
+      newCustomers: 5,
+      repeatCustomers: 10,
+      vipCustomers: 7,
+      atRiskCustomers: 2,
+      churnedCustomers: 1,
+      trends: { vipGrowth: 0, atRiskGrowth: 0 },
+    });
+    assert.equal(birthdayCampaign.expectedReach, null, 'Birthday audience requires verified DOB data');
+    assert.equal(birthdayCampaign.reachStatus, 'unavailable');
+
+    const partialCampaign = generateCampaign('VIP / High Value', 'Test Kitchen', 'https://orderbhojan.web.app/r/test', {
+      total: 25,
+      newCustomers: 5,
+      repeatCustomers: 10,
+      vipCustomers: 7,
+      atRiskCustomers: 2,
+      churnedCustomers: 1,
+      isPartial: true,
+      sampledOrderCount: 5000,
+      trends: { vipGrowth: 0, atRiskGrowth: 0 },
+    });
+    assert.equal(partialCampaign.expectedReach, null, 'A capped sample cannot be presented as full reach');
+    assert.equal(partialCampaign.reachStatus, 'partial');
 
     const snapshot = generateDailyGrowthSnapshot({ id: 'tenant-a', name: 'Test Kitchen' } as any, null, null, []);
     assert.equal(snapshot.status, 'insufficient_data');

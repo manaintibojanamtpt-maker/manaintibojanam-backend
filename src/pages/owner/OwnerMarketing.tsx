@@ -31,7 +31,8 @@ const OwnerMarketing: React.FC = () => {
     smsCopy: string;
     instagramCaption: string;
     couponCode: string;
-    expectedReach: number;
+    expectedReach: number | null;
+    reachStatus: 'verified' | 'partial' | 'unavailable';
     expectedOrders: number | null;
     expectedRevenueLift: number | null;
     confidenceScore: number | null;
@@ -43,15 +44,26 @@ const OwnerMarketing: React.FC = () => {
   const storeSlug = tenantInfo?.slug || tenantSlug || tenantId;
   const storeLink = storeSlug ? EnvironmentConfig.getStorefrontUrl(storeSlug) : '';
 
-  const audienceDescriptions = useMemo(() => ({
-    inactive: `Target ${Math.max(segments?.atRiskCustomers || 0, 0) + Math.max(segments?.churnedCustomers || 0, 0)} inactive or at-risk customers to recover lost revenue.`,
-    lost: `Win back ${Math.max(segments?.churnedCustomers || 0, 0)} customers who haven't ordered in 30+ days.`,
-    repeat: `Reward ${Math.max(segments?.repeatCustomers || 0, 0)} repeat customers to increase order frequency.`,
-    vip: `Exclusive offers for your top ${Math.max(segments?.vipCustomers || 0, 0)} high-value customers.`,
-    birthday: 'Automate birthday surprises for customers this month.',
-    festival: 'Launch seasonal or festival-specific promotions.',
-    referral: 'Incentivize your best customers to refer friends.',
-  }), [segments]);
+  const audienceDescriptions = useMemo(() => {
+    const reachUnavailable = !segments || segments.isPartial === true;
+    return {
+      inactive: reachUnavailable
+        ? 'Complete customer reach is unavailable because the customer dataset is incomplete.'
+        : `Target ${segments.atRiskCustomers + segments.churnedCustomers} inactive or at-risk customers.`,
+      lost: reachUnavailable
+        ? 'Complete customer reach is unavailable because the customer dataset is incomplete.'
+        : `Win back ${segments.churnedCustomers} customers who have not ordered in 30+ days.`,
+      repeat: reachUnavailable
+        ? 'Complete customer reach is unavailable because the customer dataset is incomplete.'
+        : `Reward ${segments.repeatCustomers} repeat customers.`,
+      vip: reachUnavailable
+        ? 'Complete customer reach is unavailable because the customer dataset is incomplete.'
+        : `Exclusive offers for your top ${segments.vipCustomers} high-value customers.`,
+      birthday: 'Birthday reach is unavailable until verified customer birth dates are available.',
+      festival: 'Launch seasonal or festival-specific promotions.',
+      referral: 'Incentivize your best customers to refer friends.',
+    };
+  }, [segments]);
 
   useEffect(() => {
     if (!tenantId) {
@@ -171,14 +183,20 @@ const OwnerMarketing: React.FC = () => {
                 <div className="flex items-center justify-between mb-4">
                   <h3 className="text-xl font-bold text-white">Campaign Ready</h3>
                   <span className="bg-white/10 text-white px-3 py-1 rounded-full text-xs font-bold">
-                    {generatedCampaign.confidenceScore !== null ? `Confidence: ${generatedCampaign.confidenceScore}%` : 'Historical Reach Only'}
+                    {generatedCampaign.reachStatus === 'partial'
+                      ? 'Partial Audience Sample'
+                      : generatedCampaign.reachStatus === 'unavailable'
+                        ? 'Audience Unavailable'
+                        : 'Historical Reach Only'}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-3 gap-4">
                   <div className="bg-black/30 rounded-xl p-3 text-center border border-white/5">
                     <p className="text-xs text-white/50 uppercase tracking-wider font-bold">Expected Reach</p>
-                    <p className="text-xl font-black text-white">{generatedCampaign.expectedReach.toLocaleString()}</p>
+                    <p className="text-xl font-black text-white">
+                      {generatedCampaign.expectedReach !== null ? generatedCampaign.expectedReach.toLocaleString() : 'Unavailable'}
+                    </p>
                   </div>
                   <div className="bg-black/30 rounded-xl p-3 text-center border border-white/5">
                     <p className="text-xs text-white/50 uppercase tracking-wider font-bold">Expected Orders</p>

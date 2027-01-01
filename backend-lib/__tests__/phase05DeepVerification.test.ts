@@ -5,6 +5,7 @@ import http from 'node:http';
 import { registerSarvamTokenFactoryRoutes } from '../ai/sarvamTokenFactoryRoutes.js';
 import { SarvamModelRouter } from '../ai/sarvamModelRouter.js';
 import { registerOwnerForecastRoutes } from '../marketplace/ownerForecastRoutes.js';
+import { registerOwnerPortalRoutes } from '../marketplace/ownerPortalRoutes.js';
 import { generateDailyForecastWithStatus, generateWeekendForecast } from '../../src/services/ForecastingService.js';
 import { computeKitchenHealthMetricsFromOrders, calculateKitchenHealth } from '../../src/services/KitchenHealthService.js';
 import { resolveMenuItemRecipe } from '../../src/services/RecipeService.js';
@@ -13,10 +14,49 @@ import { summarizeCustomerSegmentsFromOrders } from '../../src/services/Customer
 
 function createInMemoryFirestoreMock() {
   const store = new Map<string, Map<string, any>>();
+  const queryLog: Array<{ collection: string; filters: Array<{ field: string; operator: string; value: unknown }> }> = [];
+
+  const asMillis = (value: any): number | null => {
+    const normalized = typeof value?.toDate === 'function'
+      ? value.toDate()
+      : value instanceof Date
+        ? value
+        : typeof value === 'string'
+          ? new Date(value)
+          : null;
+    return normalized instanceof Date && !Number.isNaN(normalized.getTime())
+      ? normalized.getTime()
+      : null;
+  };
+
   return {
+    __queryLog: queryLog,
     collection(name: string) {
       if (!store.has(name)) store.set(name, new Map());
       const col = store.get(name)!;
+      const buildQuery = (filters: Array<{ field: string; operator: string; value: unknown }>) => ({
+        where(field: string, operator: string, value: unknown) {
+          return buildQuery([...filters, { field, operator, value }]);
+        },
+        async get() {
+          queryLog.push({ collection: name, filters });
+          const docs = [...col.entries()]
+            .filter(([, data]) => filters.every(({ field, operator, value }) => {
+              const actual = data?.[field];
+              if (operator === '==') return actual === value;
+              const actualMs = asMillis(actual);
+              const expectedMs = asMillis(value);
+              if (actualMs !== null && expectedMs !== null) {
+                if (operator === '>=') return actualMs >= expectedMs;
+                if (operator === '<') return actualMs < expectedMs;
+              }
+              return false;
+            }))
+            .map(([id, data]) => ({ id, data: () => data }));
+          return { docs, empty: docs.length === 0 };
+        },
+      });
+
       return {
         doc(id: string) {
           return {
@@ -31,14 +71,7 @@ function createInMemoryFirestoreMock() {
           };
         },
         where(field: string, operator: string, value: unknown) {
-          return {
-            async get() {
-              const docs = [...col.entries()]
-                .filter(([, data]) => operator === '==' && data?.[field] === value)
-                .map(([id, data]) => ({ id, data: () => data }));
-              return { docs, empty: docs.length === 0 };
-            },
-          };
+          return buildQuery([{ field, operator, value }]);
         },
       };
     },
@@ -86,6 +119,67 @@ async function startIsolatedBackend(options?: { allowSimulation?: boolean; apiKe
 }
 
 describe('Phase 0.5 Deep Verification: Stages 3-8 & Local Mock-Provider Concurrency', () => {
+
+  it('Campaign persistence: keeps unavailable projections null instead of storing zero', async () => {
+    const stored: any[] = [];
+    const db = {
+      collection(name: string) {
+        return {
+          async add(payload: any) {
+            stored.push({ collection: name, payload });
+            return { id: 'campaign-test-1' };
+          },
+        };
+      },
+    } as any;
+
+    const app = express();
+    app.use(express.json());
+    const verifyOwner = (req: any, _res: any, next: () => void) => {
+      req.user = { uid: 'owner-a', email: 'owner@example.test' };
+      next();
+    };
+    registerOwnerPortalRoutes(
+      app,
+      db,
+      verifyOwner,
+      async (_uid, tenantId) => tenantId,
+      { serverTimestamp: () => 'server-timestamp' } as any,
+      {
+        sendEmailNotification: async () => undefined,
+        getTransporter: () => null,
+        getFounderEmail: () => 'founder@example.test',
+      }
+    );
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address() as { port: number };
+    try {
+      const response = await fetch(`http://127.0.0.1:${addr.port}/api/owner/campaigns`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tenantId: 'tenant-a',
+          audience: 'VIP / High Value',
+          couponCode: 'VIPREWARD',
+          expectedReach: 7,
+          expectedOrders: null,
+          expectedRevenueLift: null,
+          confidenceScore: null,
+        }),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(stored.length, 1);
+      assert.equal(stored[0].payload.expectedReach, 7);
+      assert.equal(stored[0].payload.expectedOrders, null);
+      assert.equal(stored[0].payload.expectedRevenueLift, null);
+      assert.equal(stored[0].payload.confidenceScore, null);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('Stage 3 (P0-1 & P2-2): Forecasts 0, 29, 30, 31 orders + mixed statuses + backend forecast persistence auth/idempotency', async () => {
     const now = new Date().toISOString();
     const makeOrders = (n: number, status = 'DELIVERED', useLegacyTotal = false) =>
@@ -166,6 +260,18 @@ describe('Phase 0.5 Deep Verification: Stages 3-8 & Local Mock-Provider Concurre
         status: 'DELIVERED',
         createdAt: '2027-01-02T12:00:00.000Z',
       });
+      await srv.db.collection('orders').doc('previous-day-order').set({
+        tenantId: 'tenant-a',
+        userId: 'cust-3',
+        status: 'DELIVERED',
+        createdAt: '2027-01-01T23:59:59.999Z',
+      });
+      await srv.db.collection('orders').doc('next-day-order').set({
+        tenantId: 'tenant-a',
+        userId: 'cust-4',
+        status: 'DELIVERED',
+        createdAt: '2027-01-03T00:00:00.000Z',
+      });
 
       const staffAccuracyWrite = await fetch(`${srv.baseUrl}/api/owner/forecasts/tenant-a/accuracy/2027-01-02`, {
         method: 'POST',
@@ -190,6 +296,14 @@ describe('Phase 0.5 Deep Verification: Stages 3-8 & Local Mock-Provider Concurre
       assert.equal(accuracyDoc.exists, true);
       assert.equal(accuracyDoc.data().actualOrders, 2);
       assert.equal(accuracyDoc.data().accuracyPercent, 40);
+
+      const ordersQuery = srv.db.__queryLog.find((entry: any) => entry.collection === 'orders');
+      assert.ok(ordersQuery, 'Accuracy calculation must issue an orders query');
+      assert.deepEqual(
+        ordersQuery.filters.map((filter: any) => [filter.field, filter.operator]),
+        [['tenantId', '=='], ['createdAt', '>='], ['createdAt', '<']],
+        'Accuracy reads must be bounded to the requested UTC day in Firestore'
+      );
     } finally {
       await srv.close();
     }
