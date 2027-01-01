@@ -40,10 +40,8 @@ const resolveCustomerKey = (order: any): string | null => {
     const digits = phoneRaw.replace(/\D/g, '').slice(-10);
     if (digits.length >= 10) return `phone:${digits}`;
   }
-  const name = order?.customerDetails?.name;
-  if (typeof name === 'string' && name.trim() && name.trim() !== 'Mock Customer') {
-    return `name:${name.trim().toLowerCase()}`;
-  }
+  // A display name is not a stable identifier: unrelated guest customers
+  // may share it. Leave unlinked orders out of customer-level aggregation.
   return null;
 };
 
@@ -52,7 +50,7 @@ const buildSegmentSnapshot = (orders: Order[], referenceDate: Date) => {
 
   orders.forEach((order) => {
     const status = String(order?.status || '').toUpperCase();
-    if (status.includes('CANCEL') || status === 'DRAFT') return;
+    if (status.includes('CANCEL') || status.includes('REJECT') || status === 'DRAFT') return;
     const key = resolveCustomerKey(order);
     const createdAt = getOrderDate(order);
     if (!key || !createdAt || createdAt > referenceDate) return;

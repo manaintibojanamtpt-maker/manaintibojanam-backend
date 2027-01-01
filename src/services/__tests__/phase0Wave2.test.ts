@@ -100,6 +100,74 @@ describe('Phase 0 Wave 2: P0-2, P0-4, P1-1, P1-2 Regression Suite', () => {
     assert.equal(inv.requirements[0].ingredient, 'Toor Dal');
   });
 
+  it('P1-2: Excludes rejected orders from customer counts and spend', () => {
+    const now = new Date();
+    const summary = summarizeCustomerSegmentsFromOrders([
+      {
+        id: 'accepted-order',
+        userId: 'customer-a',
+        status: 'DELIVERED',
+        totalAmount: 400,
+        createdAt: now.toISOString(),
+      },
+      {
+        id: 'rejected-order',
+        userId: 'customer-a',
+        status: 'REJECTED',
+        totalAmount: 9000,
+        createdAt: now.toISOString(),
+      },
+    ] as any, now);
+
+    assert.equal(summary.total, 1);
+    assert.equal(summary.newCustomers, 1);
+    assert.equal(summary.vipCustomers, 0, 'Rejected spend must not promote a customer to VIP');
+  });
+
+  it('P1-2: Does not merge guest orders by display name; stable phone still links them', () => {
+    const now = new Date();
+    const unlinkedGuests = summarizeCustomerSegmentsFromOrders([
+      {
+        id: 'guest-order-1',
+        customerDetails: { name: 'Rahul Sharma' },
+        status: 'DELIVERED',
+        totalAmount: 3000,
+        createdAt: now.toISOString(),
+      },
+      {
+        id: 'guest-order-2',
+        customerDetails: { name: 'Rahul Sharma' },
+        status: 'DELIVERED',
+        totalAmount: 3000,
+        createdAt: now.toISOString(),
+      },
+    ] as any, now);
+
+    assert.equal(unlinkedGuests.total, 0, 'Same display name is not a customer identity');
+    assert.equal(unlinkedGuests.vipCustomers, 0);
+    assert.equal(unlinkedGuests.repeatCustomers, 0);
+
+    const phoneLinkedGuests = summarizeCustomerSegmentsFromOrders([
+      {
+        id: 'phone-order-1',
+        customerDetails: { name: 'Rahul Sharma', phone: '+91 98765 43210' },
+        status: 'DELIVERED',
+        totalAmount: 200,
+        createdAt: now.toISOString(),
+      },
+      {
+        id: 'phone-order-2',
+        customerDetails: { name: 'Rahul Sharma', phone: '9876543210' },
+        status: 'DELIVERED',
+        totalAmount: 200,
+        createdAt: now.toISOString(),
+      },
+    ] as any, now);
+
+    assert.equal(phoneLinkedGuests.total, 1, 'A normalized stable phone identifier may link guest orders');
+    assert.equal(phoneLinkedGuests.repeatCustomers, 1);
+  });
+
   it('P1-2: CustomerIntelligenceService processes >80 orders without truncation and computes real growth', () => {
     const now = new Date();
     const fortyDaysAgo = new Date(now.getTime() - 40 * 24 * 60 * 60 * 1000);
